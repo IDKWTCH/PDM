@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">JetDM</string>
+    <string name="notification_channel_name">دانلودهای فعال</string>
+    <string name="notification_channel_desc">نمایش پیشرفت زنده و کنترل دانلودهای JetDM</string>
+    <string name="action_pause_all">توقف همه</string>
+    <string name="action_resume_all">ادامه همه</string>
+</resources>

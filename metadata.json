@@ -1,0 +1,6 @@
+{
+  "name": "JetDM",
+  "description": "Advanced multi-threaded download manager & universal media stream extractor with live speed limiter, HTTP/SOCKS5 localhost proxy (127.0.0.1), built-in sniffer browser, HLS/M3U8 support, and scheduler.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

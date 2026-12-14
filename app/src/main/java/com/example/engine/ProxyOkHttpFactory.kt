@@ -1,0 +1,129 @@
+package com.example.engine
+
+import com.example.data.model.AppSettings
+import com.example.data.model.DownloadTaskEntity
+import com.example.data.model.ProxyConfig
+import com.example.data.model.ProxyMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Credentials
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.Authenticator
+import java.net.InetSocketAddress
+import java.net.PasswordAuthentication
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+
+data class ProxyTestResult(
+    val success: Boolean,
+    val latencyMs: Long = 0L,
+    val httpCode: Int = 0,
+    val message: String
+)
+
+object ProxyOkHttpFactory {
+
+    fun resolveProxyConfig(settings: AppSettings, task: DownloadTaskEntity? = null): ProxyConfig {
+        if (task != null && task.proxyOverrideMode != "INHERIT") {
+            val mode = runCatching { ProxyMode.valueOf(task.proxyOverrideMode) }.getOrDefault(ProxyMode.DIRECT)
+            val host = task.proxyOverrideHost.ifBlank { settings.proxyHost }
+            val port = if (task.proxyOverridePort in 1..65535) task.proxyOverridePort else settings.proxyPort
+            return ProxyConfig(mode, host, port, settings.proxyUsername, settings.proxyPassword)
+        }
+        return ProxyConfig(
+            mode = settings.proxyMode,
+            host = settings.proxyHost.ifBlank { "127.0.0.1" },
+            port = settings.proxyPort.coerceIn(1, 65535),
+            username = settings.proxyUsername,
+            password = settings.proxyPassword
+        )
+    }
+
+    fun createClient(
+        proxyConfig: ProxyConfig,
+        connectTimeoutSec: Long = 20L,
+        readTimeoutSec: Long = 45L
+    ): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
+            .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
+            .writeTimeout(30L, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+
+        when (proxyConfig.mode) {
+            ProxyMode.DIRECT -> {
+                builder.proxy(Proxy.NO_PROXY)
+            }
+            ProxyMode.SYSTEM -> {
+                // Uses JVM/Android default system proxy selector
+            }
+            ProxyMode.HTTP -> {
+                val host = proxyConfig.host.trim().ifBlank { "127.0.0.1" }
+                val port = proxyConfig.port.coerceIn(1, 65535)
+                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(host, port)))
+                if (proxyConfig.username.isNotBlank()) {
+                    val credential = Credentials.basic(proxyConfig.username, proxyConfig.password)
+                    builder.proxyAuthenticator { _, response ->
+                        if (response.request.header("Proxy-Authorization") != null) {
+                            null
+                        } else {
+                            response.request.newBuilder()
+                                .header("Proxy-Authorization", credential)
+                                .build()
+                        }
+                    }
+                }
+            }
+            ProxyMode.SOCKS5 -> {
+                val host = proxyConfig.host.trim().ifBlank { "127.0.0.1" }
+                val port = proxyConfig.port.coerceIn(1, 65535)
+                builder.proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(host, port)))
+                if (proxyConfig.username.isNotBlank()) {
+                    val user = proxyConfig.username
+                    val pass = proxyConfig.password.toCharArray()
+                    Authenticator.setDefault(object : Authenticator() {
+                        override fun getPasswordAuthentication(): PasswordAuthentication {
+                            return PasswordAuthentication(user, pass)
+                        }
+                    })
+                }
+            }
+        }
+
+        return builder.build()
+    }
+
+    suspend fun testProxyConnection(
+        proxyConfig: ProxyConfig,
+        testUrl: String = "https://www.google.com/generate_204"
+    ): ProxyTestResult = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        try {
+            val client = createClient(proxyConfig, connectTimeoutSec = 10L, readTimeoutSec = 10L)
+            val request = Request.Builder()
+                .url(testUrl)
+                .header("User-Agent", AppSettings.DEFAULT_MOBILE_UA)
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                ProxyTestResult(
+                    success = response.isSuccessful || response.code in 200..399,
+                    latencyMs = elapsed,
+                    httpCode = response.code,
+                    message = "HTTP ${response.code} (${elapsed} ms)"
+                )
+            }
+        } catch (e: Exception) {
+            val elapsed = System.currentTimeMillis() - start
+            ProxyTestResult(
+                success = false,
+                latencyMs = elapsed,
+                message = e.localizedMessage ?: e.javaClass.simpleName
+            )
+        }
+    }
+}
