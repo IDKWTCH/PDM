@@ -6,13 +6,17 @@ import com.example.data.model.ProxyConfig
 import com.example.data.model.ProxyMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
 import okhttp3.Credentials
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.Authenticator
 import java.net.InetSocketAddress
 import java.net.PasswordAuthentication
 import java.net.Proxy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class ProxyTestResult(
@@ -21,6 +25,48 @@ data class ProxyTestResult(
     val httpCode: Int = 0,
     val message: String
 )
+
+/**
+ * Lightweight per-client in-memory cookie jar so redirects that set session/CDN cookies
+ * preserve those cookies automatically on follow-up requests.
+ */
+class InMemoryCookieJar : CookieJar {
+    private val store = ConcurrentHashMap<String, MutableList<Cookie>>()
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
+        val host = url.host
+        val list = store.getOrPut(host) { mutableListOf() }
+        synchronized(list) {
+            val now = System.currentTimeMillis()
+            list.removeAll { it.expiresAt < now }
+            cookies.forEach { newCookie ->
+                list.removeAll { it.name == newCookie.name && it.path == newCookie.path }
+                if (newCookie.expiresAt >= now) {
+                    list.add(newCookie)
+                }
+            }
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val now = System.currentTimeMillis()
+        val matched = mutableListOf<Cookie>()
+        store.values.forEach { list ->
+            synchronized(list) {
+                list.removeAll { it.expiresAt < now }
+                list.forEach { cookie ->
+                    if (cookie.matches(url)) matched.add(cookie)
+                }
+            }
+        }
+        return matched
+    }
+
+    fun exportHeaderFor(url: HttpUrl): String {
+        return loadForRequest(url).joinToString("; ") { "${it.name}=${it.value}" }
+    }
+}
 
 object ProxyOkHttpFactory {
 
@@ -43,7 +89,8 @@ object ProxyOkHttpFactory {
     fun createClient(
         proxyConfig: ProxyConfig,
         connectTimeoutSec: Long = 20L,
-        readTimeoutSec: Long = 45L
+        readTimeoutSec: Long = 45L,
+        cookieJar: CookieJar = InMemoryCookieJar()
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
@@ -52,6 +99,7 @@ object ProxyOkHttpFactory {
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
+            .cookieJar(cookieJar)
 
         when (proxyConfig.mode) {
             ProxyMode.DIRECT -> {

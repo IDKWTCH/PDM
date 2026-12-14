@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,11 +91,14 @@ fun BrowserSnifferScreen(
     onClearSniffed: () -> Unit,
     onDownloadSniffed: (SniffedMediaItem) -> Unit,
     onAnalyzeCurrentPage: (url: String, cookies: String, ua: String) -> Unit,
+    externalUrlToLoad: String? = null,
+    onExternalUrlConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
-    var addressText by remember { mutableStateOf("https://duckduckgo.com") }
-    var currentUrl by remember { mutableStateOf("https://duckduckgo.com") }
+    val initialAddr = externalUrlToLoad?.takeIf { it.isNotBlank() } ?: "https://duckduckgo.com"
+    var addressText by remember { mutableStateOf(initialAddr) }
+    var currentUrl by remember { mutableStateOf(initialAddr) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var desktopMode by remember { mutableStateOf(false) }
     var showSniffedSheet by remember { mutableStateOf(false) }
@@ -112,6 +116,13 @@ fun BrowserSnifferScreen(
         addressText = target
         currentUrl = target
         webViewRef?.loadUrl(target)
+    }
+
+    LaunchedEffect(externalUrlToLoad, webViewRef) {
+        if (!externalUrlToLoad.isNullOrBlank()) {
+            navigateTo(externalUrlToLoad)
+            onExternalUrlConsumed()
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -223,6 +234,7 @@ fun BrowserSnifferScreen(
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
                                 val reqUrl = request?.url?.toString() ?: return null
+                                if (UniversalMediaExtractor.isGarbageOrNonMediaUrl(reqUrl)) return null
                                 val cleanPath = reqUrl.substringBefore('?').substringBefore('#')
                                 val ext = cleanPath.substringAfterLast('.', "").lowercase()
                                 val isMediaLike = ext in SNIFF_EXTENSIONS ||
@@ -401,6 +413,24 @@ fun BrowserSnifferScreen(
                                         )
                                     }
                                     Spacer(Modifier.width(8.dp))
+                                    if (item.isHls) {
+                                        IconButton(
+                                            onClick = {
+                                                showSniffedSheet = false
+                                                onAnalyzeCurrentPage(item.url, item.cookies, item.userAgent)
+                                            },
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .background(CyberViolet.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.AutoAwesome,
+                                                contentDescription = strings.t("انتخاب کیفیت", "Qualities"),
+                                                tint = CyberViolet
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                    }
                                     IconButton(
                                         onClick = {
                                             onDownloadSniffed(item)

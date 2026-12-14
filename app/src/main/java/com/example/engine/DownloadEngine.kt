@@ -38,9 +38,13 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.math.max
 
 class DownloadEngine(
@@ -195,6 +199,7 @@ class DownloadEngine(
             taskCurrentSpeeds.remove(taskId)
             val task = dao.getById(taskId) ?: return@launch
             runCatching { File(task.localPath).delete() }
+            runCatching { File("${task.localPath}.hls_tmp").deleteRecursively() }
             dao.update(
                 task.copy(
                     status = DownloadStatus.QUEUED.name,
@@ -368,17 +373,26 @@ class DownloadEngine(
                     return
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: NonRetryableDownloadException) {
+                    dao.updateStatus(
+                        taskId,
+                        DownloadStatus.FAILED.name,
+                        0L,
+                        -1L,
+                        e.localizedMessage ?: "Download failed"
+                    )
+                    return
                 } catch (e: Exception) {
                     attempt++
-                    val maxRetries = if (settings.autoRetryEnabled) settings.maxRetries else 0
+                    val maxRetries = if (settings.autoRetryEnabled) settings.maxRetries.coerceAtMost(3) else 0
                     if (attempt <= maxRetries) {
-                        val backoffMs = (attempt * 2000L).coerceAtMost(10000L)
+                        val backoffMs = (attempt * 2000L).coerceAtMost(8000L)
                         dao.updateStatus(
                             taskId,
                             DownloadStatus.ANALYZING.name,
                             0L,
                             -1L,
-                            "Retry $attempt/$maxRetries: ${e.localizedMessage ?: "Network error"}"
+                            "تلاش مجدد $attempt/$maxRetries: ${e.localizedMessage ?: "خطای شبکه"}"
                         )
                         delay(backoffMs)
                     } else {
@@ -401,6 +415,8 @@ class DownloadEngine(
         }
     }
 
+    private class NonRetryableDownloadException(message: String) : Exception(message)
+
     private suspend fun executeHttpDownload(
         initialTask: DownloadTaskEntity,
         settings: AppSettings,
@@ -411,41 +427,90 @@ class DownloadEngine(
         val client = ProxyOkHttpFactory.createClient(proxyConfig)
 
         var task = initialTask
-        // Probe server if totalBytes unknown or segments not yet initialized
+        // Safe probe: try HEAD first, then optional Range 0-0; NEVER fail if server rejects HEAD or Range!
         if (task.totalBytes <= 0L || task.segmentsJson.isBlank()) {
-            val probeReq = buildBaseRequest(task, settings)
-                .header("Range", "bytes=0-0")
-                .get()
-                .build()
-            client.newCall(probeReq).execute().use { resp ->
-                if (!resp.isSuccessful && resp.code != 206) {
-                    throw IllegalStateException("HTTP ${resp.code} ${resp.message}")
-                }
-                val supportsRanges = resp.code == 206 ||
-                    resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
-                val totalLength = UniversalMediaExtractor.parseTotalLength(
-                    resp.header("Content-Range"),
-                    resp.header("Content-Length")
-                )
-                val mime = resp.header("Content-Type")?.substringBefore(';')?.trim()
-                    ?.takeIf { it.isNotBlank() } ?: task.mimeType
+            var probedSupportsRanges = task.supportsRanges
+            var probedTotalLength = task.totalBytes
+            var probedMime = task.mimeType
+            var probedIsHls = false
+            var probedIsHtml = false
+            var gotProbe = false
 
-                val segments = if (supportsRanges && totalLength >= 512 * 1024L && task.threadCount > 1) {
-                    buildSegments(totalLength, task.threadCount.coerceIn(1, 16))
-                } else {
-                    emptyList()
+            // 1) Try lightweight HEAD first
+            runCatching {
+                val headReq = buildBaseRequest(task, settings).head().build()
+                client.newCall(headReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val ct = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.US) ?: ""
+                        probedIsHls = resp.request.url.toString().contains(".m3u8", true) ||
+                            ct.contains("mpegurl") || ct.contains("vnd.apple")
+                        probedIsHtml = ct.contains("text/html") || ct.contains("application/xhtml")
+                        probedSupportsRanges = resp.header("Accept-Ranges")?.contains("bytes", true) == true
+                        val len = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+                        if (len > 0L) probedTotalLength = len
+                        if (ct.isNotBlank()) probedMime = ct
+                        gotProbe = true
+                    }
                 }
-
-                task = task.copy(
-                    totalBytes = totalLength,
-                    supportsRanges = supportsRanges,
-                    mimeType = mime,
-                    segmentsJson = SegmentState.encodeList(segments),
-                    status = DownloadStatus.DOWNLOADING.name,
-                    errorMessage = null
-                )
-                dao.update(task)
             }
+
+            // 2) If HEAD didn't tell us size or range support, gently try Range: bytes=0-0
+            if (!gotProbe || (probedTotalLength <= 0L && !probedIsHls && !probedIsHtml)) {
+                runCatching {
+                    val rangeReq = buildBaseRequest(task, settings)
+                        .header("Range", "bytes=0-0")
+                        .get()
+                        .build()
+                    client.newCall(rangeReq).execute().use { resp ->
+                        if (resp.isSuccessful || resp.code == 206) {
+                            val ct = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.US) ?: ""
+                            probedIsHls = resp.request.url.toString().contains(".m3u8", true) ||
+                                ct.contains("mpegurl") || ct.contains("vnd.apple")
+                            probedIsHtml = ct.contains("text/html") || ct.contains("application/xhtml")
+                            probedSupportsRanges = resp.code == 206 ||
+                                resp.header("Accept-Ranges")?.contains("bytes", true) == true
+                            val len = UniversalMediaExtractor.parseTotalLengthSafe(
+                                resp.code,
+                                resp.header("Content-Range"),
+                                resp.header("Content-Length")
+                            )
+                            if (len > 0L) probedTotalLength = len
+                            if (ct.isNotBlank()) probedMime = ct
+                        } else if (resp.code == 416 || resp.code == 400 || resp.code == 501) {
+                            probedSupportsRanges = false
+                        }
+                    }
+                }
+            }
+
+            // Auto-switch to HLS engine if server returned an M3U8 playlist!
+            if (probedIsHls) {
+                task = task.copy(isHlsStream = true, mimeType = "video/mp2t", supportsRanges = false)
+                dao.update(task)
+                executeHlsDownload(task, settings, taskLimiter)
+                return
+            }
+
+            // Guard against downloading HTML error/login pages as video/audio!
+            if (probedIsHtml && task.categoryEnum in setOf(DownloadCategory.VIDEO, DownloadCategory.AUDIO, DownloadCategory.ARCHIVE, DownloadCategory.PROGRAM)) {
+                throw NonRetryableDownloadException("لینک منقضی شده یا صفحه HTML برگرداند (از مرورگر شکارچی لینک تازه بگیرید)")
+            }
+
+            val segments = if (probedSupportsRanges && probedTotalLength >= 1024 * 1024L && task.threadCount > 1) {
+                buildSegments(probedTotalLength, task.threadCount.coerceIn(1, 16))
+            } else {
+                emptyList()
+            }
+
+            task = task.copy(
+                totalBytes = probedTotalLength,
+                supportsRanges = probedSupportsRanges,
+                mimeType = probedMime,
+                segmentsJson = SegmentState.encodeList(segments),
+                status = DownloadStatus.DOWNLOADING.name,
+                errorMessage = null
+            )
+            dao.update(task)
         } else {
             dao.updateStatus(task.id, DownloadStatus.DOWNLOADING.name, 0L, -1L, null)
         }
@@ -455,7 +520,21 @@ class DownloadEngine(
 
         val existingSegments = task.segments
         if (task.supportsRanges && task.totalBytes > 0L && existingSegments.isNotEmpty()) {
-            runMultiSegmentDownload(task, existingSegments, targetFile, client, settings, taskLimiter)
+            try {
+                runMultiSegmentDownload(task, existingSegments, targetFile, client, settings, taskLimiter)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Automatic graceful fallback: many CDNs throttle/reject parallel ranged connections (403/416/429/503)
+                runCatching { targetFile.delete() }
+                val fallbackTask = task.copy(
+                    supportsRanges = false,
+                    segmentsJson = "",
+                    downloadedBytes = 0L
+                )
+                dao.update(fallbackTask)
+                runSingleStreamDownload(fallbackTask, targetFile, client, settings, taskLimiter)
+            }
         } else {
             runSingleStreamDownload(task, targetFile, client, settings, taskLimiter)
         }
@@ -474,7 +553,6 @@ class DownloadEngine(
         val segmentStates = initialSegments.toMutableList()
         val segmentLock = Any()
 
-        // Ensure file exists and pre-allocate size on disk
         RandomAccessFile(targetFile, "rw").use { raf ->
             if (raf.length() != task.totalBytes) {
                 raf.setLength(task.totalBytes)
@@ -484,7 +562,6 @@ class DownloadEngine(
         val totalDownloaded = AtomicLong(segmentStates.sumOf { it.downloadedBytes })
         val windowBytes = AtomicLong(0L)
 
-        // Periodic DB + speed updater
         val reporterJob = launch {
             var lastTime = System.currentTimeMillis()
             while (isActive) {
@@ -516,12 +593,7 @@ class DownloadEngine(
             val jobs = segmentStates.indices.map { idx ->
                 async(Dispatchers.IO) {
                     val seg = synchronized(segmentLock) { segmentStates[idx] }
-                    if (seg.done || seg.downloadedBytes >= seg.totalBytes) {
-                        synchronized(segmentLock) {
-                            segmentStates[idx] = seg.copy(done = true, downloadedBytes = seg.totalBytes)
-                        }
-                        return@async
-                    }
+                    if (seg.done || seg.downloadedBytes >= seg.totalBytes) return@async
 
                     val resumeFrom = seg.startByte + seg.downloadedBytes
                     val req = buildBaseRequest(task, settings)
@@ -530,8 +602,8 @@ class DownloadEngine(
                         .build()
 
                     client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 206) {
-                            throw IllegalStateException("Segment #$idx HTTP ${resp.code}")
+                        if (resp.code != 206) {
+                            throw IllegalStateException("Segment #$idx expected 206 but got HTTP ${resp.code}")
                         }
                         val bodyStream = resp.body?.byteStream()
                             ?: throw IllegalStateException("Empty body for segment #$idx")
@@ -544,7 +616,6 @@ class DownloadEngine(
                             while (isActive) {
                                 val read = bodyStream.read(buf)
                                 if (read <= 0) break
-                                // Apply both global and per-task rate limiters
                                 globalRateLimiter.acquire(read)
                                 taskLimiter.acquire(read)
 
@@ -604,14 +675,27 @@ class DownloadEngine(
             if (!resp.isSuccessful && resp.code != 206) {
                 throw IllegalStateException("HTTP ${resp.code} ${resp.message}")
             }
+            val ct = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.US) ?: ""
+            if (ct.contains("mpegurl") || ct.contains("vnd.apple")) {
+                val hlsTask = task.copy(isHlsStream = true, mimeType = "video/mp2t")
+                dao.update(hlsTask)
+                executeHlsDownload(hlsTask, settings, taskLimiter)
+                return@coroutineScope
+            }
+            if ((ct.contains("text/html") || ct.contains("application/xhtml")) &&
+                task.categoryEnum in setOf(DownloadCategory.VIDEO, DownloadCategory.AUDIO, DownloadCategory.ARCHIVE, DownloadCategory.PROGRAM)
+            ) {
+                throw NonRetryableDownloadException("سرور به جای فایل، صفحه HTML برگرداند (لینک منقضی یا نیازمند کوکی مرورگر است)")
+            }
+
             val appendMode = resp.code == 206 && existingLen > 0L
             val startOffset = if (appendMode) existingLen else 0L
-            val totalBytes = UniversalMediaExtractor.parseTotalLength(
+            val totalBytes = UniversalMediaExtractor.parseTotalLengthSafe(
+                resp.code,
                 resp.header("Content-Range"),
                 resp.header("Content-Length")
             ).let { detected ->
                 when {
-                    detected > 0L && resp.code == 206 -> detected
                     detected > 0L -> detected
                     else -> task.totalBytes
                 }
@@ -655,6 +739,16 @@ class DownloadEngine(
         }
     }
 
+    private data class HlsSegmentSpec(
+        val index: Int,
+        val url: String,
+        val mediaSequence: Long,
+        val keyUrl: String? = null,
+        val ivHex: String? = null,
+        val byteRangeLength: Long = -1L,
+        val byteRangeOffset: Long = -1L
+    )
+
     private suspend fun executeHlsDownload(
         task: DownloadTaskEntity,
         settings: AppSettings,
@@ -689,22 +783,109 @@ class DownloadEngine(
         }
 
         val base = playlistUrl.toHttpUrlOrNull()
-        val segmentUrls = playlistText.lines()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.startsWith("#") }
-            .map { line -> base?.resolve(line)?.toString() ?: line }
+        val lines = playlistText.lines().map { it.trim() }
+        var mediaSequence = 0L
+        var currentKeyUrl: String? = null
+        var currentIvHex: String? = null
+        var initMapUrl: String? = null
+        var pendingByteRangeLen = -1L
+        var pendingByteRangeOff = -1L
+        var runningByteOffset = 0L
+        val segments = mutableListOf<HlsSegmentSpec>()
 
-        if (segmentUrls.isEmpty()) {
-            throw IllegalStateException("HLS playlist contains no media segments")
+        for (line in lines) {
+            when {
+                line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
+                    mediaSequence = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                }
+                line.startsWith("#EXT-X-MAP:") -> {
+                    val uri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1)
+                    if (!uri.isNullOrBlank()) {
+                        initMapUrl = base?.resolve(uri)?.toString() ?: uri
+                    }
+                }
+                line.startsWith("#EXT-X-KEY:") -> {
+                    val method = Regex("""METHOD=([A-Za-z0-9-]+)""").find(line)?.groupValues?.get(1)?.uppercase(Locale.US)
+                    if (method == "NONE") {
+                        currentKeyUrl = null
+                        currentIvHex = null
+                    } else if (method == "AES-128") {
+                        val uri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1)
+                        currentKeyUrl = uri?.let { base?.resolve(it)?.toString() ?: it }
+                        currentIvHex = Regex("""IV=0[xX]([0-9a-fA-F]+)""").find(line)?.groupValues?.get(1)
+                    } else if (method != null) {
+                        throw NonRetryableDownloadException("این استریم HLS دارای رمزنگاری DRM ($method) است و قابل دانلود مستقیم نیست")
+                    }
+                }
+                line.startsWith("#EXT-X-BYTERANGE:") -> {
+                    val br = line.substringAfter(":").trim()
+                    val parts = br.split("@")
+                    pendingByteRangeLen = parts[0].toLongOrNull() ?: -1L
+                    pendingByteRangeOff = if (parts.size > 1) parts[1].toLongOrNull() ?: runningByteOffset else runningByteOffset
+                    if (pendingByteRangeLen > 0L) {
+                        runningByteOffset = pendingByteRangeOff + pendingByteRangeLen
+                    }
+                }
+                line.isNotBlank() && !line.startsWith("#") -> {
+                    val segUrl = base?.resolve(line)?.toString() ?: line
+                    val idx = segments.size
+                    segments.add(
+                        HlsSegmentSpec(
+                            index = idx,
+                            url = segUrl,
+                            mediaSequence = mediaSequence + idx,
+                            keyUrl = currentKeyUrl,
+                            ivHex = currentIvHex,
+                            byteRangeLength = pendingByteRangeLen,
+                            byteRangeOffset = pendingByteRangeOff
+                        )
+                    )
+                    pendingByteRangeLen = -1L
+                    pendingByteRangeOff = -1L
+                }
+            }
+        }
+
+        if (segments.isEmpty()) {
+            throw IllegalStateException("پلی‌لیست HLS هیچ سگمنت ویدیویی ندارد")
+        }
+
+        // Cache AES-128 keys by URL so we fetch each key only once
+        val keyCache = ConcurrentHashMap<String, ByteArray>()
+        val uniqueKeyUrls = segments.mapNotNull { it.keyUrl }.distinct()
+        for (kUrl in uniqueKeyUrls) {
+            val kReq = buildBaseRequest(task, settings).url(kUrl).get().build()
+            client.newCall(kReq).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("خطا در دریافت کلید AES-128 (HTTP ${resp.code})")
+                val keyBytes = resp.body?.bytes() ?: throw IllegalStateException("کلید رمزنگاری خالی است")
+                keyCache[kUrl] = keyBytes
+            }
         }
 
         dao.updateStatus(task.id, DownloadStatus.DOWNLOADING.name, 0L, -1L, null)
         val tmpDir = File("${task.localPath}.hls_tmp").apply { mkdirs() }
-        val totalSegs = segmentUrls.size
+
+        // Download fMP4 init segment if present
+        val initMapFile = if (initMapUrl != null) {
+            val f = File(tmpDir, "init_map.mp4")
+            if (!f.exists() || f.length() == 0L) {
+                val req = buildBaseRequest(task, settings).url(initMapUrl).get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        resp.body?.byteStream()?.use { inp ->
+                            FileOutputStream(f).use { out -> inp.copyTo(out) }
+                        }
+                    }
+                }
+            }
+            f.takeIf { it.exists() && it.length() > 0L }
+        } else null
+
+        val totalSegs = segments.size
         val doneSegs = AtomicInteger(0)
         val totalBytes = AtomicLong(0L)
         val windowBytes = AtomicLong(0L)
-        val sem = Semaphore(task.threadCount.coerceIn(1, 8))
+        val sem = Semaphore(task.threadCount.coerceIn(1, 6))
 
         val reporter = launch {
             var lastTime = System.currentTimeMillis()
@@ -724,32 +905,59 @@ class DownloadEngine(
         }
 
         try {
-            segmentUrls.mapIndexed { idx, segUrl ->
+            segments.map { seg ->
                 async(Dispatchers.IO) {
                     sem.withPermit {
-                        val segFile = File(tmpDir, "seg_${idx.toString().padStart(6, '0')}.ts")
+                        val segFile = File(tmpDir, "seg_${seg.index.toString().padStart(6, '0')}.ts")
                         if (segFile.exists() && segFile.length() > 0L) {
                             totalBytes.addAndGet(segFile.length())
                             doneSegs.incrementAndGet()
                             return@withPermit
                         }
-                        val req = buildBaseRequest(task, settings).url(segUrl).get().build()
-                        client.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) throw IllegalStateException("HLS segment $idx HTTP ${resp.code}")
-                            val input = resp.body?.byteStream() ?: throw IllegalStateException("Empty HLS segment")
-                            FileOutputStream(segFile).use { out ->
-                                val buf = ByteArray(16 * 1024)
-                                while (isActive) {
-                                    val r = input.read(buf)
-                                    if (r <= 0) break
-                                    globalRateLimiter.acquire(r)
-                                    taskLimiter.acquire(r)
-                                    out.write(buf, 0, r)
-                                    totalBytes.addAndGet(r.toLong())
-                                    windowBytes.addAndGet(r.toLong())
+
+                        var segAttempt = 0
+                        var lastErr: Exception? = null
+                        while (segAttempt < 3 && isActive) {
+                            try {
+                                val reqBuilder = buildBaseRequest(task, settings).url(seg.url)
+                                if (seg.byteRangeLength > 0L && seg.byteRangeOffset >= 0L) {
+                                    reqBuilder.header(
+                                        "Range",
+                                        "bytes=${seg.byteRangeOffset}-${seg.byteRangeOffset + seg.byteRangeLength - 1L}"
+                                    )
                                 }
+                                client.newCall(reqBuilder.get().build()).execute().use { resp ->
+                                    if (!resp.isSuccessful && resp.code != 206) {
+                                        throw IllegalStateException("HLS segment ${seg.index} HTTP ${resp.code}")
+                                    }
+                                    val rawBytes = resp.body?.bytes()
+                                        ?: throw IllegalStateException("Empty HLS segment ${seg.index}")
+                                    globalRateLimiter.acquire(rawBytes.size)
+                                    taskLimiter.acquire(rawBytes.size)
+
+                                    val finalBytes = if (seg.keyUrl != null) {
+                                        val key = keyCache[seg.keyUrl]
+                                            ?: throw IllegalStateException("Missing AES-128 key")
+                                        decryptAes128(rawBytes, key, seg.ivHex, seg.mediaSequence)
+                                    } else {
+                                        rawBytes
+                                    }
+
+                                    FileOutputStream(segFile).use { out -> out.write(finalBytes) }
+                                    totalBytes.addAndGet(finalBytes.size.toLong())
+                                    windowBytes.addAndGet(finalBytes.size.toLong())
+                                }
+                                lastErr = null
+                                break
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                lastErr = e
+                                segAttempt++
+                                if (segAttempt < 3) delay(segAttempt * 1000L)
                             }
                         }
+                        if (lastErr != null) throw lastErr
                         doneSegs.incrementAndGet()
                     }
                 }
@@ -758,14 +966,23 @@ class DownloadEngine(
             reporter.cancel()
         }
 
-        // Merge segments into final file
+        // Merge init segment (if fMP4) + all segments into final file
         dao.updateStatus(task.id, DownloadStatus.MERGING.name, 0L, 0L, null)
         val outFile = File(task.localPath)
         outFile.parentFile?.mkdirs()
         FileOutputStream(outFile).use { out ->
             val buf = ByteArray(64 * 1024)
-            for (idx in segmentUrls.indices) {
-                val segFile = File(tmpDir, "seg_${idx.toString().padStart(6, '0')}.ts")
+            if (initMapFile != null) {
+                initMapFile.inputStream().use { inp ->
+                    while (true) {
+                        val r = inp.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                    }
+                }
+            }
+            for (seg in segments) {
+                val segFile = File(tmpDir, "seg_${seg.index.toString().padStart(6, '0')}.ts")
                 if (segFile.exists()) {
                     segFile.inputStream().use { input ->
                         while (true) {
@@ -779,6 +996,22 @@ class DownloadEngine(
         }
         tmpDir.deleteRecursively()
         finalizeCompletedTask(task.copy(hlsTotalSegments = totalSegs, hlsDoneSegments = totalSegs), outFile, settings)
+    }
+
+    private fun decryptAes128(data: ByteArray, key: ByteArray, ivHex: String?, mediaSequence: Long): ByteArray {
+        val iv = ByteArray(16)
+        if (!ivHex.isNullOrBlank()) {
+            val padded = ivHex.padStart(32, '0').takeLast(32)
+            for (i in 0 until 16) {
+                iv[i] = padded.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        } else {
+            // HLS spec: default IV is big-endian 128-bit media sequence number
+            ByteBuffer.wrap(iv, 8, 8).putLong(mediaSequence)
+        }
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        return cipher.doFinal(data)
     }
 
     private suspend fun finalizeCompletedTask(
@@ -818,7 +1051,14 @@ class DownloadEngine(
             .url(task.url)
             .header("User-Agent", task.userAgent.ifBlank { settings.defaultUserAgent })
             .header("Accept", "*/*")
-        if (task.referer.isNotBlank()) builder.header("Referer", task.referer)
+            .header("Accept-Language", "fa,en-US;q=0.9,en;q=0.8")
+        if (task.referer.isNotBlank()) {
+            builder.header("Referer", task.referer)
+            task.referer.toHttpUrlOrNull()?.let { refUrl ->
+                val portSuffix = if (refUrl.port != 80 && refUrl.port != 443) ":${refUrl.port}" else ""
+                builder.header("Origin", "${refUrl.scheme}://${refUrl.host}$portSuffix")
+            }
+        }
         if (task.cookies.isNotBlank()) builder.header("Cookie", task.cookies)
         if (task.customHeaders.isNotBlank()) {
             task.customHeaders.lines().forEach { line ->

@@ -187,6 +187,7 @@ private fun JetDmAppRoot(viewModel: JetDmViewModel) {
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
     var showAddSheet by remember { mutableStateOf(false) }
     var addSheetInitialUrl by remember { mutableStateOf("") }
+    var browserExternalUrl by remember { mutableStateOf<String?>(null) }
     var showMediaStudio by remember { mutableStateOf(false) }
     var mediaStudioInitialTask by remember { mutableStateOf<DownloadTaskEntity?>(null) }
     var detectedClipboardUrl by remember { mutableStateOf<String?>(null) }
@@ -436,6 +437,8 @@ private fun JetDmAppRoot(viewModel: JetDmViewModel) {
                                 showAddSheet = true
                                 viewModel.analyzeUrl(url = pageUrl, referer = pageUrl, cookies = cookies, userAgent = ua)
                             },
+                            externalUrlToLoad = browserExternalUrl,
+                            onExternalUrlConsumed = { browserExternalUrl = null },
                             modifier = contentModifier
                         )
 
@@ -478,6 +481,10 @@ private fun JetDmAppRoot(viewModel: JetDmViewModel) {
                 showAddSheet = false
                 viewModel.clearAnalysis()
             },
+            onOpenInSnifferBrowser = { targetUrl ->
+                browserExternalUrl = targetUrl
+                currentTab = 1
+            },
             onAnalyzeUrl = { url, ref, cookies, ua, pMode, pHost, pPort ->
                 viewModel.analyzeUrl(url, ref, cookies, ua, pMode, pHost, pPort)
             },
@@ -497,9 +504,10 @@ private fun JetDmAppRoot(viewModel: JetDmViewModel) {
                     startImmediately = startNow
                 )
             },
-            onStartExtracted = { items, threads, limitKbps, ua, ref, cookies, headers, pMode, pHost, pPort, startNow ->
+            onStartExtracted = { items, customFileName, threads, limitKbps, ua, ref, cookies, headers, pMode, pHost, pPort, startNow ->
                 viewModel.startExtractedItems(
                     items = items,
+                    customFileName = customFileName,
                     threadCount = threads,
                     speedLimitKbps = limitKbps,
                     userAgent = ua,

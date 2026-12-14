@@ -227,6 +227,7 @@ class JetDmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startExtractedItems(
         items: List<ExtractedMediaItem>,
+        customFileName: String = "",
         threadCount: Int,
         speedLimitKbps: Long,
         userAgent: String,
@@ -240,9 +241,17 @@ class JetDmViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             items.forEach { item ->
+                val chosenName = if (items.size == 1 && customFileName.isNotBlank()) {
+                    customFileName.trim()
+                } else {
+                    item.fileName
+                }
+                val effectiveReferer = referer.ifBlank { item.referer }
+                val effectiveCookies = cookies.ifBlank { item.cookies }
+                val effectiveUa = item.userAgent.ifBlank { userAgent }
                 engine.enqueueDownload(
                     url = item.url,
-                    fileName = item.fileName,
+                    fileName = chosenName,
                     category = item.category,
                     threadCount = threadCount,
                     speedLimitKbps = speedLimitKbps,
@@ -250,9 +259,9 @@ class JetDmViewModel(application: Application) : AndroidViewModel(application) {
                     mimeType = item.mimeType,
                     totalBytes = item.contentLength,
                     supportsRanges = item.supportsRanges,
-                    userAgent = userAgent,
-                    referer = referer,
-                    cookies = cookies,
+                    userAgent = effectiveUa,
+                    referer = effectiveReferer,
+                    cookies = effectiveCookies,
                     customHeaders = customHeaders,
                     proxyOverrideMode = proxyOverrideMode,
                     proxyOverrideHost = proxyOverrideHost,

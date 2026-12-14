@@ -2,10 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,6 +27,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,6 +72,7 @@ import com.example.engine.ExtractedMediaItem
 import com.example.engine.FileExportHelper
 import com.example.engine.UniversalMediaExtractor
 import com.example.ui.i18n.Strings
+import com.example.ui.theme.CyberViolet
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SignalCrimson
@@ -86,6 +88,7 @@ fun AddDownloadSheet(
     analysisState: AnalysisUiState,
     strings: Strings,
     onDismiss: () -> Unit,
+    onOpenInSnifferBrowser: (url: String) -> Unit,
     onAnalyzeUrl: (url: String, referer: String, cookies: String, ua: String, proxyMode: String, proxyHost: String, proxyPort: Int) -> Unit,
     onStartDirect: (
         url: String,
@@ -103,6 +106,7 @@ fun AddDownloadSheet(
     ) -> Unit,
     onStartExtracted: (
         items: List<ExtractedMediaItem>,
+        customFileName: String,
         threads: Int,
         speedLimitKbps: Long,
         ua: String,
@@ -148,11 +152,10 @@ fun AddDownloadSheet(
     LaunchedEffect(analysisState) {
         if (analysisState is AnalysisUiState.Result) {
             selectedExtracted.clear()
-            if (analysisState.extraction.items.isNotEmpty()) {
-                selectedExtracted.add(analysisState.extraction.items.first())
-                if (fileNameInput.isBlank()) {
-                    fileNameInput = analysisState.extraction.items.first().fileName
-                }
+            val first = analysisState.extraction.items.firstOrNull()
+            if (first != null) {
+                selectedExtracted.add(first)
+                fileNameInput = first.fileName
             }
         }
     }
@@ -222,7 +225,7 @@ fun AddDownloadSheet(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Universal Analyze & Extract button (yt-dlp style format picker)
+                // Universal Analyze & Extract button
                 OutlinedButton(
                     onClick = {
                         onAnalyzeUrl(
@@ -246,11 +249,11 @@ fun AddDownloadSheet(
                     if (analysisState is AnalysisUiState.Loading) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ElectricCyan)
                         Spacer(Modifier.width(8.dp))
-                        Text(strings.t("در حال تحلیل لینک و استخراج کیفیت‌ها...", "Analyzing URL & extracting formats..."))
+                        Text(strings.t("در حال بررسی و استخراج کیفیت‌ها...", "Analyzing & verifying qualities..."))
                     } else {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(strings.t("تحلیل هوشمند و استخراج کیفیت‌ها / مدیا", "Smart Analyze & Extract Formats / Media"))
+                        Text(strings.t("تحلیل هوشمند و استخراج کیفیت‌ها", "Smart Analyze & Extract Qualities"))
                     }
                 }
 
@@ -260,32 +263,80 @@ fun AddDownloadSheet(
                     val res = analysisState.extraction
                     if (!res.error.isNullOrBlank() && res.items.isEmpty()) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = SignalCrimson.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(14.dp),
+                            color = SignalCrimson.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, SignalCrimson.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = res.error,
-                                color = SignalCrimson,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = res.error,
+                                    color = SignalCrimson,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (urlInput.isNotBlank()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Button(
+                                        onClick = {
+                                            val target = UniversalMediaExtractor.normalizeUrl(urlInput)
+                                            onDismiss()
+                                            onOpenInSnifferBrowser(target)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = CyberViolet,
+                                            contentColor = cs.onPrimary
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            strings.t("باز کردن در مرورگر شکارچی", "Open in Sniffer Browser"),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else if (res.items.isNotEmpty()) {
+                        if (!res.pageTitle.isNullOrBlank()) {
+                            Text(
+                                text = res.pageTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
                         Text(
-                            text = strings.t(
-                                "${res.items.size} مورد قابل دانلود یافت شد (انتخاب کنید):",
-                                "${res.items.size} downloadable stream(s) detected:"
-                            ),
+                            text = if (res.isSingleMediaQualities) {
+                                strings.t(
+                                    "کیفیت مورد نظر را انتخاب کنید (${res.items.size} کیفیت سالم):",
+                                    "Select quality (${res.items.size} verified formats):"
+                                )
+                            } else {
+                                strings.t(
+                                    "${res.items.size} فایل سالم و قابل دانلود یافت شد:",
+                                    "${res.items.size} verified downloadable item(s):"
+                                )
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = TurboEmerald
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Spacer(Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             res.items.forEach { item ->
                                 val isChecked = selectedExtracted.any { it.url == item.url }
+                                val badgeColor = when {
+                                    item.isAudioOnly -> TurboEmerald
+                                    item.isHlsStream -> CyberViolet
+                                    else -> ElectricCyan
+                                }
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     color = if (isChecked) ElectricCyan.copy(alpha = 0.14f) else cs.surfaceVariant,
                                     border = BorderStroke(
                                         1.dp,
@@ -294,12 +345,25 @@ fun AddDownloadSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            if (isChecked) selectedExtracted.removeAll { it.url == item.url }
-                                            else selectedExtracted.add(item)
+                                            if (res.isSingleMediaQualities) {
+                                                // Clean single quality selection for a video
+                                                selectedExtracted.clear()
+                                                selectedExtracted.add(item)
+                                                fileNameInput = item.fileName
+                                            } else {
+                                                if (isChecked) {
+                                                    selectedExtracted.removeAll { it.url == item.url }
+                                                } else {
+                                                    selectedExtracted.add(item)
+                                                    if (selectedExtracted.size == 1) {
+                                                        fileNameInput = item.fileName
+                                                    }
+                                                }
+                                            }
                                         }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(10.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
@@ -308,19 +372,43 @@ fun AddDownloadSheet(
                                             tint = if (isChecked) ElectricCyan else cs.onSurfaceVariant,
                                             modifier = Modifier.size(20.dp)
                                         )
+                                        Spacer(Modifier.width(8.dp))
+                                        // Crisp Quality Badge (1080p, 720p, 480p, M4A, MP4...)
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = badgeColor.copy(alpha = 0.18f),
+                                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.5f))
+                                        ) {
+                                            Text(
+                                                text = item.formatBadge.ifBlank { "FILE" },
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                color = badgeColor,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier
+                                                    .widthIn(min = 52.dp)
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
                                         Spacer(Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = item.fileName,
+                                                text = item.title,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            val sizeSuffix = if (item.contentLength > 0L) {
+                                                " • ${FileExportHelper.formatBytes(item.contentLength)}"
+                                            } else ""
                                             Text(
-                                                text = "${item.qualityLabel} • ${FileExportHelper.formatBytes(item.contentLength)}",
+                                                text = "${item.qualityLabel}$sizeSuffix",
                                                 fontFamily = JetBrainsMonoFamily,
                                                 fontSize = 11.sp,
-                                                color = cs.onSurfaceVariant
+                                                color = cs.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -409,7 +497,7 @@ fun AddDownloadSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // Collapsible Advanced ADM Options (Per-task Proxy, User-Agent, Referer, Cookies, Headers)
+            // Collapsible Advanced ADM Options
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = cs.surfaceVariant.copy(alpha = 0.6f),
@@ -538,6 +626,7 @@ fun AddDownloadSheet(
                             if (selectedExtracted.isNotEmpty()) {
                                 onStartExtracted(
                                     selectedExtracted.toList(),
+                                    fileNameInput,
                                     threadsSlider.toInt(),
                                     speedLimitKbps,
                                     userAgentInput,
@@ -583,6 +672,7 @@ fun AddDownloadSheet(
                             if (selectedExtracted.isNotEmpty()) {
                                 onStartExtracted(
                                     selectedExtracted.toList(),
+                                    fileNameInput,
                                     threadsSlider.toInt(),
                                     speedLimitKbps,
                                     userAgentInput,
