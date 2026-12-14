@@ -22,10 +22,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.Button
@@ -63,8 +65,10 @@ import com.example.ui.components.DownloadDetailsDialog
 import com.example.ui.components.DownloadItemCard
 import com.example.ui.components.SpeedTelemetryCard
 import com.example.ui.i18n.Strings
+import com.example.ui.theme.CyberViolet
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.ThrottleAmber
 import com.example.ui.theme.TurboEmerald
 import com.example.viewmodel.QueueFilter
 
@@ -85,6 +89,7 @@ fun DownloadsScreen(
     onSearchQueryChange: (String) -> Unit,
     onDismissClipboard: () -> Unit,
     onOpenAddWithUrl: (String) -> Unit,
+    onOpenMediaStudio: (DownloadTaskEntity?) -> Unit,
     onOpenBrowserTab: () -> Unit,
     onOpenNetworkTab: () -> Unit,
     onPauseAll: () -> Unit,
@@ -125,6 +130,43 @@ fun DownloadsScreen(
                 onPauseAll = onPauseAll,
                 onResumeAll = onResumeAll
             )
+        }
+
+        // Sleek 4-Tile Quick Action Strip
+        item(key = "quick_power_strip") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickPowerTile(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = strings.t("استخراج مدیا", "Extractor"),
+                    accent = ElectricCyan,
+                    onClick = { onOpenAddWithUrl("") },
+                    modifier = Modifier.weight(1f).testTag("quick_tile_extractor")
+                )
+                QuickPowerTile(
+                    icon = Icons.Rounded.MovieFilter,
+                    label = strings.t("استودیو مدیا", "Mux/Audio"),
+                    accent = CyberViolet,
+                    onClick = { onOpenMediaStudio(null) },
+                    modifier = Modifier.weight(1f).testTag("quick_tile_studio")
+                )
+                QuickPowerTile(
+                    icon = Icons.Rounded.Explore,
+                    label = strings.t("شکارچی وب", "Sniffer"),
+                    accent = TurboEmerald,
+                    onClick = onOpenBrowserTab,
+                    modifier = Modifier.weight(1f).testTag("quick_tile_sniffer")
+                )
+                QuickPowerTile(
+                    icon = Icons.Rounded.VpnLock,
+                    label = strings.t("پروکسی 127", "Proxy 127"),
+                    accent = ThrottleAmber,
+                    onClick = onOpenNetworkTab,
+                    modifier = Modifier.weight(1f).testTag("quick_tile_proxy")
+                )
+            }
         }
 
         // Smart Clipboard Banner
@@ -247,6 +289,7 @@ fun DownloadsScreen(
                     onShare = {
                         FileExportHelper.shareDownloadedFile(context, task.localPath, task.publicUri, task.mimeType)
                     },
+                    onOpenMediaStudio = { onOpenMediaStudio(task) },
                     onInspect = { inspectedTaskId = task.id },
                     onDeleteRequest = { deleteTarget = task }
                 )
@@ -386,3 +429,49 @@ private fun EmptyQueueState(
         }
     }
 }
+
+@Composable
+private fun QuickPowerTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    accent: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surface.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        tonalElevation = 2.dp,
+        modifier = modifier.height(74.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(accent.copy(alpha = 0.08f))
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

@@ -174,7 +174,8 @@ class JetDmViewModel(application: Application) : AndroidViewModel(application) {
                 proxyConfig = proxyConfig,
                 userAgent = userAgent.ifBlank { s.defaultUserAgent },
                 referer = referer,
-                cookies = cookies
+                cookies = cookies,
+                ytDlpBridgeUrl = s.ytDlpBridgeUrl
             )
             _analysisState.value = AnalysisUiState.Result(result)
         }

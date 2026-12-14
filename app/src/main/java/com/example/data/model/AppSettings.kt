@@ -22,6 +22,7 @@ data class AppSettings(
     val autoPauseOutsideSchedule: Boolean = true,
     val smartClipboardDetection: Boolean = true,
     val keepScreenAwake: Boolean = false,
+    val ytDlpBridgeUrl: String = "",
     val languageCode: String = "fa" // "fa" (Persian RTL) or "en" (English LTR)
 ) {
     val isPersian: Boolean get() = languageCode == "fa"

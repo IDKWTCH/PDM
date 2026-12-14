@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VideoFile
+import coil.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -74,6 +77,7 @@ fun DownloadItemCard(
     onResume: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit,
+    onOpenMediaStudio: () -> Unit,
     onInspect: () -> Unit,
     onDeleteRequest: () -> Unit,
     modifier: Modifier = Modifier
@@ -111,20 +115,29 @@ fun DownloadItemCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Category emblem
+                // Category emblem or Coil video thumbnail
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(13.dp))
                         .background(accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = categoryIcon(task.categoryEnum),
-                        contentDescription = strings.categoryLabel(task.categoryEnum),
-                        tint = accent,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    if (!task.thumbnailUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = task.thumbnailUrl,
+                            contentDescription = task.fileName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(48.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = categoryIcon(task.categoryEnum),
+                            contentDescription = strings.categoryLabel(task.categoryEnum),
+                            tint = accent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
 
                 Spacer(Modifier.width(12.dp))
@@ -301,6 +314,16 @@ fun DownloadItemCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (status == DownloadStatus.COMPLETED && (task.categoryEnum == DownloadCategory.VIDEO || task.categoryEnum == DownloadCategory.AUDIO)) {
+                    IconButton(onClick = onOpenMediaStudio, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.MovieFilter,
+                            contentDescription = strings.t("استودیو مدیا", "Media Studio"),
+                            tint = CyberViolet,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
                 if (status == DownloadStatus.COMPLETED) {
                     IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) {
                         Icon(

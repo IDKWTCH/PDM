@@ -256,6 +256,26 @@ fun SettingsAndSchedulerScreen(
                     shape = RoundedCornerShape(12.dp)
                 )
 
+                Spacer(Modifier.height(10.dp))
+                var bridgeInput by remember(settings.ytDlpBridgeUrl) { mutableStateOf(settings.ytDlpBridgeUrl) }
+                Text(
+                    text = strings.t("سرور پل yt-dlp (اختیاری - مثلاً Termux یا سرور شخصی):", "External yt-dlp API Bridge (optional, e.g. Termux/PC):"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ElectricCyan
+                )
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = bridgeInput,
+                    onValueChange = {
+                        bridgeInput = it
+                        onUpdateSettings { s -> s.copy(ytDlpBridgeUrl = it) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("http://127.0.0.1:8080/extract?url={url}", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+
                 Spacer(Modifier.height(14.dp))
                 OutlinedButton(
                     onClick = onClearCompleted,

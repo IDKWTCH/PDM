@@ -88,7 +88,8 @@ object UniversalMediaExtractor {
         proxyConfig: ProxyConfig,
         userAgent: String = AppSettings.DEFAULT_MOBILE_UA,
         referer: String = "",
-        cookies: String = ""
+        cookies: String = "",
+        ytDlpBridgeUrl: String = ""
     ): MediaExtractionResult = withContext(Dispatchers.IO) {
         val normalizedUrl = normalizeUrl(rawUrl)
         val parsed = normalizedUrl.toHttpUrlOrNull()
@@ -98,6 +99,23 @@ object UniversalMediaExtractor {
             )
 
         val client = ProxyOkHttpFactory.createClient(proxyConfig, connectTimeoutSec = 15L, readTimeoutSec = 25L)
+
+        // 1. Optional external/local yt-dlp JSON API bridge (e.g., user's own PC/Termux server at http://127.0.0.1:8080)
+        if (ytDlpBridgeUrl.isNotBlank()) {
+            tryQueryYtDlpBridge(ytDlpBridgeUrl, normalizedUrl, client, userAgent)?.let { bridged ->
+                if (bridged.items.isNotEmpty()) return@withContext bridged
+            }
+        }
+
+        // 2. Native Aparat public video metadata API extractor (very popular for Persian users)
+        if (parsed.host.contains("aparat.com", ignoreCase = true)) {
+            val uid = Regex("""/v/([A-Za-z0-9_-]+)""").find(parsed.encodedPath)?.groupValues?.get(1)
+            if (!uid.isNullOrBlank()) {
+                extractAparatVideo(uid, normalizedUrl, client, userAgent)?.let { aparatRes ->
+                    if (aparatRes.items.isNotEmpty()) return@withContext aparatRes
+                }
+            }
+        }
 
         try {
             val reqBuilder = Request.Builder()
@@ -163,6 +181,120 @@ object UniversalMediaExtractor {
                 sourceUrl = normalizedUrl,
                 error = e.localizedMessage ?: e.javaClass.simpleName
             )
+        }
+    }
+
+    private fun extractAparatVideo(
+        uid: String,
+        sourceUrl: String,
+        client: okhttp3.OkHttpClient,
+        userAgent: String
+    ): MediaExtractionResult? {
+        return try {
+            val apiUrl = "https://www.aparat.com/api/fa/v1/video/video/show/videohash/$uid"
+            val json = fetchSmallText(client, apiUrl, userAgent, sourceUrl, "", maxBytes = 512 * 1024) ?: return null
+            val root = org.json.JSONObject(json)
+            val attrs = root.optJSONObject("data")?.optJSONObject("attributes") ?: return null
+            val title = attrs.optString("title").ifBlank { "aparat_$uid" }
+            val thumb = attrs.optString("big_poster").ifBlank { attrs.optString("small_poster") }.ifBlank { null }
+            val items = mutableListOf<ExtractedMediaItem>()
+            val linksArr = attrs.optJSONArray("file_link_all")
+            if (linksArr != null) {
+                for (i in 0 until linksArr.length()) {
+                    val obj = linksArr.optJSONObject(i) ?: continue
+                    val profile = obj.optString("profile", "MP4")
+                    val urls = obj.optJSONArray("urls")
+                    val firstUrl = urls?.optString(0)?.takeIf { it.startsWith("http") } ?: continue
+                    val fileName = FileExportHelper.sanitizeFileName("${title}_$profile.mp4", "mp4")
+                    items.add(
+                        ExtractedMediaItem(
+                            url = firstUrl,
+                            title = "$title ($profile)",
+                            fileName = fileName,
+                            qualityLabel = "Aparat $profile • MP4",
+                            mimeType = "video/mp4",
+                            supportsRanges = true,
+                            category = DownloadCategory.VIDEO,
+                            thumbnailUrl = thumb
+                        )
+                    )
+                }
+            }
+            MediaExtractionResult(sourceUrl = sourceUrl, pageTitle = title, thumbnailUrl = thumb, items = items.reversed())
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun tryQueryYtDlpBridge(
+        bridgeBase: String,
+        targetUrl: String,
+        client: okhttp3.OkHttpClient,
+        userAgent: String
+    ): MediaExtractionResult? {
+        return try {
+            val encoded = java.net.URLEncoder.encode(targetUrl, "UTF-8")
+            val endpoint = if (bridgeBase.contains("{url}")) {
+                bridgeBase.replace("{url}", encoded)
+            } else if (bridgeBase.contains("?")) {
+                "$bridgeBase&url=$encoded"
+            } else {
+                "$bridgeBase?url=$encoded"
+            }
+            val jsonText = fetchSmallText(client, endpoint, userAgent, "", "", maxBytes = 1024 * 1024) ?: return null
+            val root = org.json.JSONObject(jsonText)
+            val title = root.optString("title").ifBlank { "video" }
+            val thumb = root.optString("thumbnail").ifBlank { null }
+            val items = mutableListOf<ExtractedMediaItem>()
+
+            val formats = root.optJSONArray("formats")
+            if (formats != null) {
+                for (i in 0 until formats.length()) {
+                    val f = formats.optJSONObject(i) ?: continue
+                    val u = f.optString("url").takeIf { it.startsWith("http") } ?: continue
+                    val ext = f.optString("ext", "mp4").ifBlank { "mp4" }
+                    val note = f.optString("format_note").ifBlank { f.optString("resolution", ext.uppercase()) }
+                    val size = f.optLong("filesize", f.optLong("filesize_approx", -1L))
+                    val isHls = u.contains(".m3u8", ignoreCase = true) || f.optString("protocol").contains("m3u8")
+                    val fname = FileExportHelper.sanitizeFileName("${title}_$note.$ext", ext)
+                    val mime = FileExportHelper.guessMimeType(fname, "video/mp4")
+                    items.add(
+                        ExtractedMediaItem(
+                            url = u,
+                            title = "$title ($note)",
+                            fileName = fname,
+                            qualityLabel = "yt-dlp • $note • ${ext.uppercase()}",
+                            mimeType = mime,
+                            contentLength = size,
+                            supportsRanges = !isHls,
+                            isHlsStream = isHls,
+                            category = DownloadCategory.fromFileNameAndMime(fname, mime),
+                            thumbnailUrl = thumb
+                        )
+                    )
+                }
+            } else {
+                val singleUrl = root.optString("url").takeIf { it.startsWith("http") }
+                if (singleUrl != null) {
+                    val ext = root.optString("ext", "mp4").ifBlank { "mp4" }
+                    val fname = FileExportHelper.sanitizeFileName("$title.$ext", ext)
+                    items.add(
+                        ExtractedMediaItem(
+                            url = singleUrl,
+                            title = title,
+                            fileName = fname,
+                            qualityLabel = "yt-dlp Bridge • ${ext.uppercase()}",
+                            mimeType = FileExportHelper.guessMimeType(fname),
+                            supportsRanges = true,
+                            category = DownloadCategory.fromFileNameAndMime(fname, FileExportHelper.guessMimeType(fname)),
+                            thumbnailUrl = thumb
+                        )
+                    )
+                }
+            }
+            MediaExtractionResult(sourceUrl = targetUrl, pageTitle = title, thumbnailUrl = thumb, items = items.take(25))
+        } catch (_: Exception) {
+            null
         }
     }
 

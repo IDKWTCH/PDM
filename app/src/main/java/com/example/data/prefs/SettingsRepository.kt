@@ -40,6 +40,7 @@ class SettingsRepository(private val context: Context) {
         val AUTO_PAUSE_OUTSIDE = booleanPreferencesKey("auto_pause_outside")
         val SMART_CLIPBOARD = booleanPreferencesKey("smart_clipboard")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
+        val YT_DLP_BRIDGE_URL = stringPreferencesKey("yt_dlp_bridge_url")
         val LANGUAGE_CODE = stringPreferencesKey("language_code")
     }
 
@@ -70,6 +71,7 @@ class SettingsRepository(private val context: Context) {
             autoPauseOutsideSchedule = prefs[Keys.AUTO_PAUSE_OUTSIDE] ?: true,
             smartClipboardDetection = prefs[Keys.SMART_CLIPBOARD] ?: true,
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
+            ytDlpBridgeUrl = prefs[Keys.YT_DLP_BRIDGE_URL] ?: "",
             languageCode = prefs[Keys.LANGUAGE_CODE] ?: "fa"
         )
     }
@@ -98,6 +100,7 @@ class SettingsRepository(private val context: Context) {
                 autoPauseOutsideSchedule = prefs[Keys.AUTO_PAUSE_OUTSIDE] ?: true,
                 smartClipboardDetection = prefs[Keys.SMART_CLIPBOARD] ?: true,
                 keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
+                ytDlpBridgeUrl = prefs[Keys.YT_DLP_BRIDGE_URL] ?: "",
                 languageCode = prefs[Keys.LANGUAGE_CODE] ?: "fa"
             )
             val updated = transform(current)
@@ -122,6 +125,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.AUTO_PAUSE_OUTSIDE] = updated.autoPauseOutsideSchedule
             prefs[Keys.SMART_CLIPBOARD] = updated.smartClipboardDetection
             prefs[Keys.KEEP_SCREEN_AWAKE] = updated.keepScreenAwake
+            prefs[Keys.YT_DLP_BRIDGE_URL] = updated.ytDlpBridgeUrl.trim()
             prefs[Keys.LANGUAGE_CODE] = updated.languageCode
         }
     }
