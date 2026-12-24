@@ -19,6 +19,7 @@ import com.example.data.model.DownloadStatus
 import com.example.engine.FileExportHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
@@ -27,6 +28,7 @@ import kotlinx.coroutines.launch
 class DownloadForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var observerJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -53,9 +55,11 @@ class DownloadForegroundService : Service() {
             }
         }
 
+        val currentSpeed = app.downloadEngine.totalSpeedBytesPerSec.value
+        val currentActive = app.downloadEngine.activeCount.value.coerceAtLeast(1)
         val initialNotification = buildNotification(
-            activeCount = 1,
-            speedText = "0 KB/s",
+            activeCount = currentActive,
+            speedText = FileExportHelper.formatSpeed(currentSpeed),
             progressPercent = -1,
             activeName = "JetDM"
         )
@@ -69,12 +73,15 @@ class DownloadForegroundService : Service() {
             startForeground(NOTIFICATION_ID, initialNotification)
         }
 
-        observeDownloads(app)
+        if (observerJob?.isActive != true) {
+            observeDownloads(app)
+        }
         return START_STICKY
     }
 
     private fun observeDownloads(app: JetDmApplication) {
-        serviceScope.launch {
+        observerJob?.cancel()
+        observerJob = serviceScope.launch {
             combine(
                 app.database.downloadDao().observeAll(),
                 app.downloadEngine.totalSpeedBytesPerSec
@@ -93,7 +100,14 @@ class DownloadForegroundService : Service() {
                     stopSelf()
                     return@collect
                 }
-                val avgProgress = (active.map { it.progressFraction }.average() * 100).toInt().coerceIn(0, 100)
+                val knownProgressTasks = active.filter {
+                    (it.isHlsStream && it.hlsTotalSegments > 0) || it.totalBytes > 0L
+                }
+                val avgProgress = if (knownProgressTasks.isNotEmpty()) {
+                    (knownProgressTasks.map { it.progressFraction }.average() * 100).toInt().coerceIn(0, 100)
+                } else {
+                    -1
+                }
                 val firstTitle = active.first().fileName
                 val notif = buildNotification(
                     activeCount = active.size,

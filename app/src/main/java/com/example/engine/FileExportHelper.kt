@@ -186,6 +186,28 @@ object FileExportHelper {
         return "${formatBytes(bytesPerSec)}/s"
     }
 
+    fun formatSpeedLimitKbps(kbps: Long, unlimitedLabel: String = "Unlimited"): String {
+        if (kbps <= 0L) return unlimitedLabel
+        if (kbps < 1024L) return "$kbps KB/s"
+        val mb = kbps / 1024.0
+        return if (kbps % 1024L == 0L) {
+            "${kbps / 1024L} MB/s"
+        } else {
+            String.format(Locale.US, "%.2f MB/s", mb)
+        }
+    }
+
+    fun formatSpeedLimitBadge(kbps: Long): String {
+        if (kbps <= 0L) return ""
+        return if (kbps >= 1024L && kbps % 1024L == 0L) {
+            "${kbps / 1024L}M"
+        } else if (kbps >= 1024L) {
+            String.format(Locale.US, "%.1fM", kbps / 1024.0)
+        } else {
+            "${kbps}K"
+        }
+    }
+
     fun formatEta(seconds: Long): String {
         if (seconds < 0L) return "—"
         val h = seconds / 3600

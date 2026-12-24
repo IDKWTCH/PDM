@@ -2,7 +2,12 @@ package com.example.engine
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.PowerManager
 import com.example.data.db.DownloadDao
 import com.example.data.model.AppSettings
 import com.example.data.model.DownloadCategory
@@ -33,8 +38,10 @@ import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.Calendar
@@ -45,7 +52,9 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.coroutines.coroutineContext
 import kotlin.math.max
+import kotlin.math.min
 
 class DownloadEngine(
     private val context: Context,
@@ -72,12 +81,37 @@ class DownloadEngine(
     @Volatile
     private var currentSettings: AppSettings = AppSettings()
 
+    private var lastSpeedLimitKbps: Long = Long.MIN_VALUE
+    private var lastMaxConcurrent: Int = -1
+    private var lastWifiOnly: Boolean = false
+    private var lastSchedulerEnabled: Boolean = false
+
+    private val lockGuard = Any()
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
     init {
+        registerNetworkCallback()
+
         scope.launch {
             settingsRepository.settingsFlow.collect { settings ->
                 currentSettings = settings
-                globalRateLimiter.setLimitKbps(settings.globalSpeedLimitKbps)
-                dispatchQueue()
+                val speedChanged = settings.globalSpeedLimitKbps != lastSpeedLimitKbps
+                val dispatchRelevantChanged =
+                    settings.maxConcurrentDownloads != lastMaxConcurrent ||
+                        settings.wifiOnly != lastWifiOnly ||
+                        settings.schedulerEnabled != lastSchedulerEnabled
+
+                if (speedChanged) {
+                    lastSpeedLimitKbps = settings.globalSpeedLimitKbps
+                    globalRateLimiter.setLimitKbps(settings.globalSpeedLimitKbps)
+                }
+                if (dispatchRelevantChanged) {
+                    lastMaxConcurrent = settings.maxConcurrentDownloads
+                    lastWifiOnly = settings.wifiOnly
+                    lastSchedulerEnabled = settings.schedulerEnabled
+                    dispatchQueue()
+                }
             }
         }
         // Reset any interrupted tasks from a prior process kill into PAUSED
@@ -88,19 +122,97 @@ class DownloadEngine(
             }
             dispatchQueue()
         }
-        // Telemetry & Scheduler loop (1 Hz)
+        // Telemetry loop (2 Hz instant readout, 1 Hz sparkline history & scheduler)
         scope.launch {
+            var tick = 0
             while (isActive) {
-                delay(1000L)
+                delay(500L)
+                tick++
                 val sumSpeed = taskCurrentSpeeds.values.sum()
                 _totalSpeedBytesPerSec.value = sumSpeed
                 _activeCount.value = activeJobs.size
-                val prev = _speedHistoryBytesPerSec.value
-                _speedHistoryBytesPerSec.value = prev.drop(1) + sumSpeed
 
-                checkSchedulerTick()
+                if (tick % 2 == 0) {
+                    val prev = _speedHistoryBytesPerSec.value
+                    _speedHistoryBytesPerSec.value = prev.drop(1) + sumSpeed
+                    checkSchedulerTick()
+                }
             }
         }
+    }
+
+    private fun registerNetworkCallback() {
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scope.launch { dispatchQueue() }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    ) {
+                        scope.launch { dispatchQueue() }
+                    }
+                }
+            })
+        }
+    }
+
+    private fun updateWakeLocks(hasActiveDownloads: Boolean) {
+        synchronized(lockGuard) {
+            if (hasActiveDownloads) {
+                runCatching {
+                    if (wakeLock == null) {
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JetDM::DownloadWakeLock")
+                            ?.apply { setReferenceCounted(false) }
+                    }
+                    if (wakeLock?.isHeld == false) {
+                        wakeLock?.acquire(60 * 60 * 1000L) // 1 hour safety cap
+                    }
+                }
+                runCatching {
+                    if (wifiLock == null) {
+                        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                        }
+                        wifiLock = wm?.createWifiLock(mode, "JetDM::DownloadWifiLock")
+                            ?.apply { setReferenceCounted(false) }
+                    }
+                    if (wifiLock?.isHeld == false) {
+                        wifiLock?.acquire()
+                    }
+                }
+            } else {
+                runCatching {
+                    if (wakeLock?.isHeld == true) wakeLock?.release()
+                }
+                runCatching {
+                    if (wifiLock?.isHeld == true) wifiLock?.release()
+                }
+            }
+        }
+    }
+
+    private fun updateInstantTelemetry() {
+        _totalSpeedBytesPerSec.value = taskCurrentSpeeds.values.sum()
+        _activeCount.value = activeJobs.size
+    }
+
+    private fun effectiveChunkSize(taskLimiter: TokenBucketRateLimiter): Int {
+        return min(
+            globalRateLimiter.recommendedChunkSize(TokenBucketRateLimiter.DEFAULT_CHUNK_SIZE),
+            taskLimiter.recommendedChunkSize(TokenBucketRateLimiter.DEFAULT_CHUNK_SIZE)
+        ).coerceIn(1024, TokenBucketRateLimiter.DEFAULT_CHUNK_SIZE)
     }
 
     suspend fun enqueueDownload(
@@ -179,6 +291,7 @@ class DownloadEngine(
             activeJobs.remove(taskId)?.cancel()
             taskCurrentSpeeds.remove(taskId)
             taskRateLimiters.remove(taskId)
+            updateInstantTelemetry()
             dao.updateStatus(taskId, DownloadStatus.PAUSED.name, 0L, -1L, null)
             dispatchQueue()
         }
@@ -197,6 +310,8 @@ class DownloadEngine(
         scope.launch {
             activeJobs.remove(taskId)?.cancel()
             taskCurrentSpeeds.remove(taskId)
+            taskRateLimiters.remove(taskId)
+            updateInstantTelemetry()
             val task = dao.getById(taskId) ?: return@launch
             runCatching { File(task.localPath).delete() }
             runCatching { File("${task.localPath}.hls_tmp").deleteRecursively() }
@@ -224,6 +339,7 @@ class DownloadEngine(
                 taskCurrentSpeeds.remove(id)
                 taskRateLimiters.remove(id)
             }
+            updateInstantTelemetry()
             val all = dao.getAllSnapshot()
             all.filter {
                 it.statusEnum in setOf(
@@ -256,6 +372,7 @@ class DownloadEngine(
             activeJobs.remove(taskId)?.cancel()
             taskCurrentSpeeds.remove(taskId)
             taskRateLimiters.remove(taskId)
+            updateInstantTelemetry()
             val task = dao.getById(taskId)
             if (deleteFileFromDisk && task != null) {
                 runCatching { File(task.localPath).delete() }
@@ -268,8 +385,9 @@ class DownloadEngine(
 
     fun updateTaskSpeedLimit(taskId: Long, limitKbps: Long) {
         scope.launch {
-            dao.updateTaskSpeedLimit(taskId, limitKbps.coerceAtLeast(0L))
-            taskRateLimiters[taskId]?.setLimitKbps(limitKbps.coerceAtLeast(0L))
+            val clean = limitKbps.coerceAtLeast(0L)
+            dao.updateTaskSpeedLimit(taskId, clean)
+            taskRateLimiters[taskId]?.setLimitKbps(clean)
         }
     }
 
@@ -277,6 +395,8 @@ class DownloadEngine(
         scope.launch {
             activeJobs.remove(taskId)?.cancel()
             taskCurrentSpeeds.remove(taskId)
+            taskRateLimiters.remove(taskId)
+            updateInstantTelemetry()
             dao.updateUrl(taskId, UniversalMediaExtractor.normalizeUrl(newUrl))
             dao.updateStatus(taskId, DownloadStatus.QUEUED.name, 0L, -1L, null)
             dispatchQueue()
@@ -317,8 +437,10 @@ class DownloadEngine(
             ids.forEach { id ->
                 activeJobs.remove(id)?.cancel()
                 taskCurrentSpeeds.remove(id)
+                taskRateLimiters.remove(id)
                 dao.updateStatus(id, DownloadStatus.SCHEDULED.name, 0L, -1L, null)
             }
+            updateInstantTelemetry()
             syncForegroundService()
         }
     }
@@ -346,6 +468,7 @@ class DownloadEngine(
     private fun syncForegroundService() {
         val active = activeJobs.size
         _activeCount.value = active
+        updateWakeLocks(active > 0)
         if (active > 0) {
             DownloadForegroundService.startOrUpdate(context)
         } else {
@@ -354,6 +477,7 @@ class DownloadEngine(
     }
 
     private suspend fun runTaskWithRetry(taskId: Long) {
+        val myJob = coroutineContext[Job]
         val taskLimiter = TokenBucketRateLimiter()
         taskRateLimiters[taskId] = taskLimiter
 
@@ -374,6 +498,8 @@ class DownloadEngine(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: NonRetryableDownloadException) {
+                    taskCurrentSpeeds.remove(taskId)
+                    updateInstantTelemetry()
                     dao.updateStatus(
                         taskId,
                         DownloadStatus.FAILED.name,
@@ -383,10 +509,12 @@ class DownloadEngine(
                     )
                     return
                 } catch (e: Exception) {
+                    taskCurrentSpeeds.remove(taskId)
+                    updateInstantTelemetry()
                     attempt++
-                    val maxRetries = if (settings.autoRetryEnabled) settings.maxRetries.coerceAtMost(3) else 0
+                    val maxRetries = if (settings.autoRetryEnabled) settings.maxRetries.coerceIn(0, 20) else 0
                     if (attempt <= maxRetries) {
-                        val backoffMs = (attempt * 2000L).coerceAtMost(8000L)
+                        val backoffMs = (attempt * 2000L).coerceAtMost(10000L)
                         dao.updateStatus(
                             taskId,
                             DownloadStatus.ANALYZING.name,
@@ -408,14 +536,20 @@ class DownloadEngine(
                 }
             }
         } finally {
-            activeJobs.remove(taskId)
-            taskCurrentSpeeds.remove(taskId)
-            taskRateLimiters.remove(taskId)
+            if (myJob == null || activeJobs.remove(taskId, myJob)) {
+                if (myJob == null) activeJobs.remove(taskId)
+                taskCurrentSpeeds.remove(taskId)
+                taskRateLimiters.remove(taskId, taskLimiter)
+                updateInstantTelemetry()
+            } else {
+                taskRateLimiters.remove(taskId, taskLimiter)
+            }
             scope.launch { dispatchQueue() }
         }
     }
 
     private class NonRetryableDownloadException(message: String) : Exception(message)
+    private class RangeRejectedException(message: String) : Exception(message)
 
     private suspend fun executeHttpDownload(
         initialTask: DownloadTaskEntity,
@@ -520,12 +654,28 @@ class DownloadEngine(
 
         val existingSegments = task.segments
         if (task.supportsRanges && task.totalBytes > 0L && existingSegments.isNotEmpty()) {
+            // If partial file was deleted/corrupted on disk, reset segment progress so we never write zero-filled holes.
+            val fileReadyForResume = targetFile.exists() && targetFile.length() == task.totalBytes
+            val safeSegments = if (fileReadyForResume) {
+                existingSegments
+            } else {
+                buildSegments(task.totalBytes, existingSegments.size)
+            }
+            if (!fileReadyForResume && existingSegments.any { it.downloadedBytes > 0L }) {
+                task = task.copy(
+                    downloadedBytes = 0L,
+                    segmentsJson = SegmentState.encodeList(safeSegments)
+                )
+                dao.update(task)
+            }
+
             try {
-                runMultiSegmentDownload(task, existingSegments, targetFile, client, settings, taskLimiter)
+                runMultiSegmentDownload(task, safeSegments, targetFile, client, settings, taskLimiter)
+                finalizeCompletedTask(task, targetFile, settings)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                // Automatic graceful fallback: many CDNs throttle/reject parallel ranged connections (403/416/429/503)
+            } catch (e: RangeRejectedException) {
+                // Only fall back to single-stream when the server explicitly rejects parallel ranged requests.
                 runCatching { targetFile.delete() }
                 val fallbackTask = task.copy(
                     supportsRanges = false,
@@ -534,12 +684,12 @@ class DownloadEngine(
                 )
                 dao.update(fallbackTask)
                 runSingleStreamDownload(fallbackTask, targetFile, client, settings, taskLimiter)
+                finalizeCompletedTask(fallbackTask, targetFile, settings)
             }
         } else {
             runSingleStreamDownload(task, targetFile, client, settings, taskLimiter)
+            finalizeCompletedTask(task, targetFile, settings)
         }
-
-        finalizeCompletedTask(task, targetFile, settings)
     }
 
     private suspend fun runMultiSegmentDownload(
@@ -561,17 +711,16 @@ class DownloadEngine(
 
         val totalDownloaded = AtomicLong(segmentStates.sumOf { it.downloadedBytes })
         val windowBytes = AtomicLong(0L)
+        val speedTracker = SpeedTracker()
 
         val reporterJob = launch {
-            var lastTime = System.currentTimeMillis()
             while (isActive) {
                 delay(500L)
                 val now = System.currentTimeMillis()
-                val elapsedMs = (now - lastTime).coerceAtLeast(1L)
-                lastTime = now
                 val bytesDelta = windowBytes.getAndSet(0L)
-                val speed = (bytesDelta * 1000L) / elapsedMs
+                val speed = speedTracker.record(bytesDelta, now)
                 taskCurrentSpeeds[task.id] = speed
+                updateInstantTelemetry()
                 val done = totalDownloaded.get().coerceAtMost(task.totalBytes)
                 val remaining = (task.totalBytes - done).coerceAtLeast(0L)
                 val eta = if (speed > 0L) remaining / speed else -1L
@@ -592,51 +741,75 @@ class DownloadEngine(
         try {
             val jobs = segmentStates.indices.map { idx ->
                 async(Dispatchers.IO) {
-                    val seg = synchronized(segmentLock) { segmentStates[idx] }
-                    if (seg.done || seg.downloadedBytes >= seg.totalBytes) return@async
+                    val maxSegRetries = 4
+                    var segAttempt = 0
+                    while (isActive) {
+                        val seg = synchronized(segmentLock) { segmentStates[idx] }
+                        if (seg.done || seg.downloadedBytes >= seg.totalBytes) return@async
 
-                    val resumeFrom = seg.startByte + seg.downloadedBytes
-                    val req = buildBaseRequest(task, settings)
-                        .header("Range", "bytes=$resumeFrom-${seg.endByte}")
-                        .get()
-                        .build()
+                        val resumeFrom = seg.startByte + seg.downloadedBytes
+                        try {
+                            val req = buildBaseRequest(task, settings)
+                                .header("Range", "bytes=$resumeFrom-${seg.endByte}")
+                                .get()
+                                .build()
 
-                    client.newCall(req).execute().use { resp ->
-                        if (resp.code != 206) {
-                            throw IllegalStateException("Segment #$idx expected 206 but got HTTP ${resp.code}")
-                        }
-                        val bodyStream = resp.body?.byteStream()
-                            ?: throw IllegalStateException("Empty body for segment #$idx")
-
-                        RandomAccessFile(targetFile, "rw").use { raf ->
-                            val channel = raf.channel
-                            var writePos = resumeFrom
-                            var segDone = seg.downloadedBytes
-                            val buf = ByteArray(16 * 1024)
-                            while (isActive) {
-                                val read = bodyStream.read(buf)
-                                if (read <= 0) break
-                                globalRateLimiter.acquire(read)
-                                taskLimiter.acquire(read)
-
-                                val bb = ByteBuffer.wrap(buf, 0, read)
-                                while (bb.hasRemaining()) {
-                                    writePos += channel.write(bb, writePos)
+                            client.newCall(req).execute().use { resp ->
+                                if (resp.code == 200 || resp.code == 403 || resp.code == 416 ||
+                                    resp.code == 429 || resp.code == 501 || resp.code == 503
+                                ) {
+                                    throw RangeRejectedException("Segment #$idx rejected range with HTTP ${resp.code}")
                                 }
-                                segDone += read
-                                totalDownloaded.addAndGet(read.toLong())
-                                windowBytes.addAndGet(read.toLong())
-                                synchronized(segmentLock) {
-                                    segmentStates[idx] = segmentStates[idx].copy(downloadedBytes = segDone)
+                                if (resp.code != 206) {
+                                    throw IOException("Segment #$idx expected 206 but got HTTP ${resp.code}")
+                                }
+                                val bodyStream = resp.body?.byteStream()
+                                    ?: throw IOException("Empty body for segment #$idx")
+
+                                RandomAccessFile(targetFile, "rw").use { raf ->
+                                    val channel = raf.channel
+                                    var writePos = resumeFrom
+                                    var segDone = seg.downloadedBytes
+                                    val buf = ByteArray(TokenBucketRateLimiter.DEFAULT_CHUNK_SIZE)
+                                    while (isActive) {
+                                        val maxRead = effectiveChunkSize(taskLimiter).coerceAtMost(buf.size)
+                                        val read = bodyStream.read(buf, 0, maxRead)
+                                        if (read <= 0) break
+                                        globalRateLimiter.acquire(read)
+                                        taskLimiter.acquire(read)
+
+                                        val bb = ByteBuffer.wrap(buf, 0, read)
+                                        while (bb.hasRemaining()) {
+                                            writePos += channel.write(bb, writePos)
+                                        }
+                                        segDone += read
+                                        totalDownloaded.addAndGet(read.toLong())
+                                        windowBytes.addAndGet(read.toLong())
+                                        synchronized(segmentLock) {
+                                            segmentStates[idx] = segmentStates[idx].copy(downloadedBytes = segDone)
+                                        }
+                                    }
+                                    val finished = segDone >= seg.totalBytes
+                                    synchronized(segmentLock) {
+                                        segmentStates[idx] = segmentStates[idx].copy(
+                                            downloadedBytes = segDone,
+                                            done = finished
+                                        )
+                                    }
+                                    if (!finished && isActive) {
+                                        throw IOException("Unexpected EOF on segment #$idx ($segDone/${seg.totalBytes})")
+                                    }
                                 }
                             }
-                            synchronized(segmentLock) {
-                                val finished = segDone >= seg.totalBytes
-                                segmentStates[idx] = segmentStates[idx].copy(
-                                    downloadedBytes = segDone,
-                                    done = finished
-                                )
-                            }
+                            return@async
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: RangeRejectedException) {
+                            throw e
+                        } catch (e: Exception) {
+                            segAttempt++
+                            if (segAttempt > maxSegRetries || !isActive) throw e
+                            delay((segAttempt * 1500L).coerceAtMost(6000L))
                         }
                     }
                 }
@@ -644,6 +817,8 @@ class DownloadEngine(
             jobs.awaitAll()
         } finally {
             reporterJob.cancel()
+            taskCurrentSpeeds.remove(task.id)
+            updateInstantTelemetry()
             val encoded = synchronized(segmentLock) { SegmentState.encodeList(segmentStates) }
             dao.updateProgress(
                 id = task.id,
@@ -666,14 +841,24 @@ class DownloadEngine(
         taskLimiter: TokenBucketRateLimiter
     ) = coroutineScope {
         val existingLen = if (targetFile.exists() && task.supportsRanges) targetFile.length() else 0L
+        if (task.supportsRanges && task.totalBytes > 0L && existingLen >= task.totalBytes) {
+            return@coroutineScope
+        }
         val reqBuilder = buildBaseRequest(task, settings)
         if (existingLen > 0L && task.supportsRanges) {
             reqBuilder.header("Range", "bytes=$existingLen-")
         }
 
         client.newCall(reqBuilder.get().build()).execute().use { resp ->
+            if (resp.code == 416 && existingLen > 0L) {
+                if (task.totalBytes > 0L && existingLen >= task.totalBytes) {
+                    return@coroutineScope
+                }
+                runCatching { targetFile.delete() }
+                throw IOException("Server returned HTTP 416; restarting stream from byte 0")
+            }
             if (!resp.isSuccessful && resp.code != 206) {
-                throw IllegalStateException("HTTP ${resp.code} ${resp.message}")
+                throw IOException("HTTP ${resp.code} ${resp.message}")
             }
             val ct = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.US) ?: ""
             if (ct.contains("mpegurl") || ct.contains("vnd.apple")) {
@@ -700,19 +885,18 @@ class DownloadEngine(
                     else -> task.totalBytes
                 }
             }
-            val input = resp.body?.byteStream() ?: throw IllegalStateException("Empty response body")
+            val input = resp.body?.byteStream() ?: throw IOException("Empty response body")
             val downloaded = AtomicLong(startOffset)
             val windowBytes = AtomicLong(0L)
+            val speedTracker = SpeedTracker()
 
             val reporter = launch {
-                var lastTime = System.currentTimeMillis()
                 while (isActive) {
                     delay(500L)
                     val now = System.currentTimeMillis()
-                    val elapsedMs = (now - lastTime).coerceAtLeast(1L)
-                    lastTime = now
-                    val speed = (windowBytes.getAndSet(0L) * 1000L) / elapsedMs
+                    val speed = speedTracker.record(windowBytes.getAndSet(0L), now)
                     taskCurrentSpeeds[task.id] = speed
+                    updateInstantTelemetry()
                     val done = downloaded.get()
                     val eta = if (speed > 0L && totalBytes > 0L) (totalBytes - done).coerceAtLeast(0L) / speed else -1L
                     dao.updateProgress(task.id, done, totalBytes, speed, eta, "", 0, 0)
@@ -721,9 +905,10 @@ class DownloadEngine(
 
             try {
                 FileOutputStream(targetFile, appendMode).use { out ->
-                    val buf = ByteArray(16 * 1024)
+                    val buf = ByteArray(TokenBucketRateLimiter.DEFAULT_CHUNK_SIZE)
                     while (isActive) {
-                        val read = input.read(buf)
+                        val maxRead = effectiveChunkSize(taskLimiter).coerceAtMost(buf.size)
+                        val read = input.read(buf, 0, maxRead)
                         if (read <= 0) break
                         globalRateLimiter.acquire(read)
                         taskLimiter.acquire(read)
@@ -732,8 +917,13 @@ class DownloadEngine(
                         windowBytes.addAndGet(read.toLong())
                     }
                 }
+                if (isActive && totalBytes > 0L && downloaded.get() < totalBytes) {
+                    throw IOException("Incomplete download (${downloaded.get()}/$totalBytes)")
+                }
             } finally {
                 reporter.cancel()
+                taskCurrentSpeeds.remove(task.id)
+                updateInstantTelemetry()
                 dao.updateProgress(task.id, downloaded.get(), totalBytes, 0L, -1L, "", 0, 0)
             }
         }
@@ -886,16 +1076,15 @@ class DownloadEngine(
         val totalBytes = AtomicLong(0L)
         val windowBytes = AtomicLong(0L)
         val sem = Semaphore(task.threadCount.coerceIn(1, 6))
+        val speedTracker = SpeedTracker()
 
         val reporter = launch {
-            var lastTime = System.currentTimeMillis()
             while (isActive) {
                 delay(500L)
                 val now = System.currentTimeMillis()
-                val elapsedMs = (now - lastTime).coerceAtLeast(1L)
-                lastTime = now
-                val speed = (windowBytes.getAndSet(0L) * 1000L) / elapsedMs
+                val speed = speedTracker.record(windowBytes.getAndSet(0L), now)
                 taskCurrentSpeeds[task.id] = speed
+                updateInstantTelemetry()
                 val done = doneSegs.get()
                 val bytesSoFar = totalBytes.get()
                 val estTotal = if (done > 0) (bytesSoFar * totalSegs) / done else -1L
@@ -909,6 +1098,7 @@ class DownloadEngine(
                 async(Dispatchers.IO) {
                     sem.withPermit {
                         val segFile = File(tmpDir, "seg_${seg.index.toString().padStart(6, '0')}.ts")
+                        val partFile = File(tmpDir, "seg_${seg.index.toString().padStart(6, '0')}.ts.part")
                         if (segFile.exists() && segFile.length() > 0L) {
                             totalBytes.addAndGet(segFile.length())
                             doneSegs.incrementAndGet()
@@ -917,8 +1107,10 @@ class DownloadEngine(
 
                         var segAttempt = 0
                         var lastErr: Exception? = null
-                        while (segAttempt < 3 && isActive) {
+                        while (segAttempt < 4 && isActive) {
+                            var segBytesAdded = 0L
                             try {
+                                runCatching { partFile.delete() }
                                 val reqBuilder = buildBaseRequest(task, settings).url(seg.url)
                                 if (seg.byteRangeLength > 0L && seg.byteRangeOffset >= 0L) {
                                     reqBuilder.header(
@@ -928,33 +1120,70 @@ class DownloadEngine(
                                 }
                                 client.newCall(reqBuilder.get().build()).execute().use { resp ->
                                     if (!resp.isSuccessful && resp.code != 206) {
-                                        throw IllegalStateException("HLS segment ${seg.index} HTTP ${resp.code}")
+                                        throw IOException("HLS segment ${seg.index} HTTP ${resp.code}")
                                     }
-                                    val rawBytes = resp.body?.bytes()
-                                        ?: throw IllegalStateException("Empty HLS segment ${seg.index}")
-                                    globalRateLimiter.acquire(rawBytes.size)
-                                    taskLimiter.acquire(rawBytes.size)
+                                    val input = resp.body?.byteStream()
+                                        ?: throw IOException("Empty HLS segment ${seg.index}")
+                                    val buf = ByteArray(TokenBucketRateLimiter.DEFAULT_CHUNK_SIZE)
 
-                                    val finalBytes = if (seg.keyUrl != null) {
+                                    if (seg.keyUrl != null) {
+                                        val baos = ByteArrayOutputStream()
+                                        while (isActive) {
+                                            val maxRead = effectiveChunkSize(taskLimiter).coerceAtMost(buf.size)
+                                            val read = input.read(buf, 0, maxRead)
+                                            if (read <= 0) break
+                                            globalRateLimiter.acquire(read)
+                                            taskLimiter.acquire(read)
+                                            baos.write(buf, 0, read)
+                                            segBytesAdded += read
+                                            totalBytes.addAndGet(read.toLong())
+                                            windowBytes.addAndGet(read.toLong())
+                                        }
+                                        if (!isActive) throw CancellationException("HLS download cancelled")
                                         val key = keyCache[seg.keyUrl]
                                             ?: throw IllegalStateException("Missing AES-128 key")
-                                        decryptAes128(rawBytes, key, seg.ivHex, seg.mediaSequence)
+                                        val decrypted = decryptAes128(baos.toByteArray(), key, seg.ivHex, seg.mediaSequence)
+                                        FileOutputStream(partFile).use { out -> out.write(decrypted) }
                                     } else {
-                                        rawBytes
+                                        FileOutputStream(partFile).use { out ->
+                                            while (isActive) {
+                                                val maxRead = effectiveChunkSize(taskLimiter).coerceAtMost(buf.size)
+                                                val read = input.read(buf, 0, maxRead)
+                                                if (read <= 0) break
+                                                globalRateLimiter.acquire(read)
+                                                taskLimiter.acquire(read)
+                                                out.write(buf, 0, read)
+                                                segBytesAdded += read
+                                                totalBytes.addAndGet(read.toLong())
+                                                windowBytes.addAndGet(read.toLong())
+                                            }
+                                        }
+                                        if (!isActive) {
+                                            runCatching { partFile.delete() }
+                                            throw CancellationException("HLS download cancelled")
+                                        }
                                     }
 
-                                    FileOutputStream(segFile).use { out -> out.write(finalBytes) }
-                                    totalBytes.addAndGet(finalBytes.size.toLong())
-                                    windowBytes.addAndGet(finalBytes.size.toLong())
+                                    if (!partFile.exists() || partFile.length() == 0L) {
+                                        throw IOException("Empty HLS segment file ${seg.index}")
+                                    }
+                                    if (!partFile.renameTo(segFile)) {
+                                        partFile.copyTo(segFile, overwrite = true)
+                                        partFile.delete()
+                                    }
                                 }
                                 lastErr = null
                                 break
                             } catch (e: CancellationException) {
+                                runCatching { partFile.delete() }
+                                if (segBytesAdded > 0L) totalBytes.addAndGet(-segBytesAdded)
                                 throw e
                             } catch (e: Exception) {
+                                runCatching { partFile.delete() }
+                                if (segBytesAdded > 0L) totalBytes.addAndGet(-segBytesAdded)
                                 lastErr = e
                                 segAttempt++
-                                if (segAttempt < 3) delay(segAttempt * 1000L)
+                                if (segAttempt < 4) delay(segAttempt * 1000L)
                             }
                         }
                         if (lastErr != null) throw lastErr
@@ -964,6 +1193,8 @@ class DownloadEngine(
             }.awaitAll()
         } finally {
             reporter.cancel()
+            taskCurrentSpeeds.remove(task.id)
+            updateInstantTelemetry()
         }
 
         // Merge init segment (if fMP4) + all segments into final file
@@ -974,7 +1205,7 @@ class DownloadEngine(
             val buf = ByteArray(64 * 1024)
             if (initMapFile != null) {
                 initMapFile.inputStream().use { inp ->
-                    while (true) {
+                    while (isActive) {
                         val r = inp.read(buf)
                         if (r <= 0) break
                         out.write(buf, 0, r)
@@ -982,10 +1213,11 @@ class DownloadEngine(
                 }
             }
             for (seg in segments) {
+                if (!isActive) throw CancellationException("Merge cancelled")
                 val segFile = File(tmpDir, "seg_${seg.index.toString().padStart(6, '0')}.ts")
                 if (segFile.exists()) {
                     segFile.inputStream().use { input ->
-                        while (true) {
+                        while (isActive) {
                             val r = input.read(buf)
                             if (r <= 0) break
                             out.write(buf, 0, r)

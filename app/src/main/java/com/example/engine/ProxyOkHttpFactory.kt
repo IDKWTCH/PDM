@@ -86,16 +86,32 @@ object ProxyOkHttpFactory {
         )
     }
 
+    private val sharedConnectionPool = okhttp3.ConnectionPool(20, 2, TimeUnit.MINUTES)
+    private val sharedDispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 24
+    }
+
+    fun getSharedClient(proxyConfig: ProxyConfig): OkHttpClient {
+        return createClient(
+            proxyConfig = proxyConfig,
+            connectTimeoutSec = 15L,
+            readTimeoutSec = 25L
+        )
+    }
+
     fun createClient(
         proxyConfig: ProxyConfig,
-        connectTimeoutSec: Long = 20L,
-        readTimeoutSec: Long = 45L,
+        connectTimeoutSec: Long = 15L,
+        readTimeoutSec: Long = 25L,
         cookieJar: CookieJar = InMemoryCookieJar()
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
-            .writeTimeout(30L, TimeUnit.SECONDS)
+            .writeTimeout(25L, TimeUnit.SECONDS)
+            .connectionPool(sharedConnectionPool)
+            .dispatcher(sharedDispatcher)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -133,8 +149,13 @@ object ProxyOkHttpFactory {
                     val user = proxyConfig.username
                     val pass = proxyConfig.password.toCharArray()
                     Authenticator.setDefault(object : Authenticator() {
-                        override fun getPasswordAuthentication(): PasswordAuthentication {
-                            return PasswordAuthentication(user, pass)
+                        override fun getPasswordAuthentication(): PasswordAuthentication? {
+                            val reqHost = requestingHost ?: ""
+                            return if (requestingPort == port && (reqHost.equals(host, ignoreCase = true) || reqHost.isBlank())) {
+                                PasswordAuthentication(user, pass)
+                            } else {
+                                null
+                            }
                         }
                     })
                 }

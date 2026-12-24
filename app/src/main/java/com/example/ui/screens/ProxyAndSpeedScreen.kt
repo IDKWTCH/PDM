@@ -69,6 +69,8 @@ import com.example.viewmodel.ProxyTestUiState
 @Composable
 fun ProxyAndSpeedScreen(
     settings: AppSettings,
+    totalSpeedBytesPerSec: Long,
+    activeCount: Int,
     proxyTestState: ProxyTestUiState,
     strings: Strings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -76,11 +78,34 @@ fun ProxyAndSpeedScreen(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
-    var customSpeedInput by remember(settings.globalSpeedLimitKbps) {
+    val speedStops = remember {
+        listOf(
+            0L, 64L, 128L, 256L, 384L, 512L, 768L, 1024L,
+            1536L, 2048L, 3072L, 4096L, 5120L, 7680L, 10240L, 20480L
+        )
+    }
+
+    var customSpeedInput by remember {
         mutableStateOf(if (settings.globalSpeedLimitKbps > 0L) settings.globalSpeedLimitKbps.toString() else "")
     }
-    var sliderKbps by remember(settings.globalSpeedLimitKbps) {
-        mutableFloatStateOf(settings.globalSpeedLimitKbps.coerceIn(0L, 10240L).toFloat())
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var sliderIndex by remember {
+        val nearestIdx = speedStops.indices.minByOrNull { kotlin.math.abs(speedStops[it] - settings.globalSpeedLimitKbps) } ?: 0
+        mutableFloatStateOf(nearestIdx.toFloat())
+    }
+    var speedAppliedLabel by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(settings.globalSpeedLimitKbps) {
+        if (!isDraggingSlider) {
+            val nearestIdx = speedStops.indices.minByOrNull {
+                kotlin.math.abs(speedStops[it] - settings.globalSpeedLimitKbps)
+            } ?: 0
+            sliderIndex = nearestIdx.toFloat()
+            val formatted = if (settings.globalSpeedLimitKbps > 0L) settings.globalSpeedLimitKbps.toString() else ""
+            if (customSpeedInput != formatted) {
+                customSpeedInput = formatted
+            }
+        }
     }
 
     var hostInput by remember { mutableStateOf(settings.proxyHost) }
@@ -152,33 +177,95 @@ fun ProxyAndSpeedScreen(
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Big Speed Readout
-                    val activeLimitLabel = when {
-                        settings.globalSpeedLimitKbps <= 0L -> strings.unlimited
-                        settings.globalSpeedLimitKbps >= 1024L -> String.format(
-                            "%.2f MB/s (%d KB/s)",
-                            settings.globalSpeedLimitKbps / 1024.0,
-                            settings.globalSpeedLimitKbps
-                        )
-                        else -> "${settings.globalSpeedLimitKbps} KB/s"
+                    // Live Speed vs Active Cap Readout
+                    val displayedLimitKbps = if (isDraggingSlider) {
+                        speedStops[sliderIndex.toInt().coerceIn(0, speedStops.lastIndex)]
+                    } else {
+                        settings.globalSpeedLimitKbps
                     }
-                    Text(
-                        text = activeLimitLabel,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 22.sp,
-                        color = if (settings.globalSpeedLimitKbps > 0L) ThrottleAmber else TurboEmerald
-                    )
+                    val activeLimitLabel = when {
+                        displayedLimitKbps <= 0L -> strings.unlimited
+                        displayedLimitKbps >= 1024L -> String.format(
+                            java.util.Locale.US,
+                            "%.2f MB/s (%d KB/s)",
+                            displayedLimitKbps / 1024.0,
+                            displayedLimitKbps
+                        )
+                        else -> "$displayedLimitKbps KB/s"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.background.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, cs.outline.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "${strings.activeSpeed} ($activeCount)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                                Text(
+                                    text = com.example.engine.FileExportHelper.formatSpeed(totalSpeedBytesPerSec),
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                    color = if (activeCount > 0 || totalSpeedBytesPerSec > 0L) ElectricCyan else cs.onSurface,
+                                    style = androidx.compose.ui.text.TextStyle(
+                                        textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                                    )
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = strings.speedLimit,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                                Text(
+                                    text = activeLimitLabel,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = if (displayedLimitKbps > 0L) ThrottleAmber else TurboEmerald,
+                                    style = androidx.compose.ui.text.TextStyle(
+                                        textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
 
                     Slider(
-                        value = sliderKbps,
-                        onValueChange = {
-                            sliderKbps = it
-                            val rounded = (it.toLong() / 64L) * 64L
-                            customSpeedInput = if (rounded > 0L) rounded.toString() else ""
-                            onUpdateSettings { s -> s.copy(globalSpeedLimitKbps = rounded) }
+                        value = sliderIndex,
+                        onValueChange = { idx ->
+                            isDraggingSlider = true
+                            sliderIndex = idx
+                            val chosen = speedStops[kotlin.math.round(idx).toInt().coerceIn(0, speedStops.lastIndex)]
+                            customSpeedInput = if (chosen > 0L) chosen.toString() else ""
+                            speedAppliedLabel = null
                         },
-                        valueRange = 0f..10240f,
+                        onValueChangeFinished = {
+                            val chosen = speedStops[kotlin.math.round(sliderIndex).toInt().coerceIn(0, speedStops.lastIndex)]
+                            sliderIndex = kotlin.math.round(sliderIndex).toInt().coerceIn(0, speedStops.lastIndex).toFloat()
+                            isDraggingSlider = false
+                            onUpdateSettings { s -> s.copy(globalSpeedLimitKbps = chosen) }
+                            speedAppliedLabel = strings.t(
+                                "سقف سرعت اعمال شد: ${com.example.engine.FileExportHelper.formatSpeedLimitKbps(chosen, strings.unlimited)}",
+                                "Speed cap applied: ${com.example.engine.FileExportHelper.formatSpeedLimitKbps(chosen, strings.unlimited)}"
+                            )
+                        },
+                        valueRange = 0f..speedStops.lastIndex.toFloat(),
+                        steps = speedStops.size - 2,
                         colors = SliderDefaults.colors(
                             thumbColor = ThrottleAmber,
                             activeTrackColor = ThrottleAmber
@@ -196,7 +283,13 @@ fun ProxyAndSpeedScreen(
                             FilterChip(
                                 selected = settings.globalSpeedLimitKbps == kbps,
                                 onClick = {
+                                    isDraggingSlider = false
+                                    customSpeedInput = if (kbps > 0L) kbps.toString() else ""
                                     onUpdateSettings { it.copy(globalSpeedLimitKbps = kbps) }
+                                    speedAppliedLabel = strings.t(
+                                        "سقف سرعت اعمال شد: ${com.example.engine.FileExportHelper.formatSpeedLimitKbps(kbps, strings.unlimited)}",
+                                        "Speed cap applied: ${com.example.engine.FileExportHelper.formatSpeedLimitKbps(kbps, strings.unlimited)}"
+                                    )
                                 },
                                 label = { Text(label, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp) },
                                 colors = FilterChipDefaults.filterChipColors(
@@ -212,7 +305,10 @@ fun ProxyAndSpeedScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = customSpeedInput,
-                            onValueChange = { customSpeedInput = it.filter(Char::isDigit) },
+                            onValueChange = {
+                                customSpeedInput = it.filter(Char::isDigit)
+                                speedAppliedLabel = null
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("custom_speed_limit_input"),
@@ -224,7 +320,12 @@ fun ProxyAndSpeedScreen(
                         Button(
                             onClick = {
                                 val valKbps = customSpeedInput.toLongOrNull() ?: 0L
+                                isDraggingSlider = false
                                 onUpdateSettings { it.copy(globalSpeedLimitKbps = valKbps) }
+                                speedAppliedLabel = strings.t(
+                                    "سقف سرعت اعمال شد: ${com.example.engine.FileExportHelper.formatSpeedLimitKbps(valKbps, strings.unlimited)}",
+                                    "Speed cap applied: ${com.example.engine.FileExportHelper.formatSpeedLimitKbps(valKbps, strings.unlimited)}"
+                                )
                             },
                             modifier = Modifier
                                 .height(56.dp)
@@ -234,6 +335,14 @@ fun ProxyAndSpeedScreen(
                         ) {
                             Text(strings.t("اعمال", "Apply"), fontWeight = FontWeight.Bold)
                         }
+                    }
+                    if (!speedAppliedLabel.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = speedAppliedLabel!!,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TurboEmerald
+                        )
                     }
                 }
             }

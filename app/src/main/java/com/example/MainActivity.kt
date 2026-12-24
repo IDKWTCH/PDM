@@ -314,6 +314,11 @@ private fun JetDmAppRoot(viewModel: JetDmViewModel) {
                             strings.t("موتور ۱۶-پارت + استودیو مدیا", "16-Thread ADM + Media Studio")
                         },
                         proxyActive = proxyOn,
+                        activeSpeedText = if (activeCount > 0 || totalSpeed > 0L) {
+                            com.example.engine.FileExportHelper.formatSpeed(totalSpeed)
+                        } else {
+                            null
+                        },
                         isPersian = settings.isPersian,
                         onOpenMediaStudio = {
                             mediaStudioInitialTask = null
@@ -444,6 +449,8 @@ private fun JetDmAppRoot(viewModel: JetDmViewModel) {
 
                         2 -> ProxyAndSpeedScreen(
                             settings = settings,
+                            totalSpeedBytesPerSec = totalSpeed,
+                            activeCount = activeCount,
                             proxyTestState = proxyTestState,
                             strings = strings,
                             onUpdateSettings = viewModel::updateSettings,
@@ -548,6 +555,7 @@ private fun BrandGlassTopBar(
     title: String,
     subtitle: String,
     proxyActive: Boolean,
+    activeSpeedText: String?,
     isPersian: Boolean,
     onOpenMediaStudio: () -> Unit,
     onToggleLanguage: () -> Unit
@@ -610,6 +618,35 @@ private fun BrandGlassTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (!activeSpeedText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ElectricCyan.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("topbar_live_speed_pill")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    ) {
+                        Text(
+                            text = activeSpeedText,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            color = ElectricCyan,
+                            maxLines = 1,
+                            softWrap = false,
+                            style = androidx.compose.ui.text.TextStyle(
+                                textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                            )
+                        )
+                    }
+                }
+            }
+
             Surface(
                 onClick = onOpenMediaStudio,
                 shape = RoundedCornerShape(12.dp),

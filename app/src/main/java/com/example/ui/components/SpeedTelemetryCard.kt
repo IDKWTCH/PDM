@@ -125,7 +125,10 @@ fun SpeedTelemetryCard(
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 26.sp,
-                        color = if (activeCount > 0) ElectricCyan else cs.onSurface
+                        color = if (activeCount > 0 || totalSpeedBytesPerSec > 0L) ElectricCyan else cs.onSurface,
+                        style = androidx.compose.ui.text.TextStyle(
+                            textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                        )
                     )
                 }
 
@@ -169,24 +172,27 @@ fun SpeedTelemetryCard(
 
             Spacer(Modifier.height(12.dp))
 
-            // Real-time Canvas throughput sparkline
+            // Real-time Canvas throughput sparkline with scale indicator
+            val graphData = if (speedHistory.size < 2) listOf(0L, 0L) else speedHistory
+            val graphMaxVal = max(
+                max(graphData.maxOrNull() ?: 0L, limitBytes),
+                128 * 1024L
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
+                    .height(64.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(cs.background.copy(alpha = 0.65f))
                     .padding(vertical = 4.dp)
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val data = if (speedHistory.size < 2) listOf(0L, 0L) else speedHistory
-                    val maxVal = max(
-                        max(data.maxOrNull() ?: 0L, limitBytes),
-                        128 * 1024L
-                    ).toFloat()
+                    val data = graphData
+                    val maxVal = graphMaxVal.toFloat()
 
                     val w = size.width
                     val h = size.height
+                    val usableH = (h - 8f).coerceAtLeast(1f)
                     val stepX = w / (data.size - 1).coerceAtLeast(1)
 
                     // Subtle horizontal gridlines
@@ -200,14 +206,14 @@ fun SpeedTelemetryCard(
                         )
                     }
 
-                    // Speed limit cap dashed line if active
+                    // Speed limit cap dashed line if active (aligned to same usableH scale)
                     if (limitBytes > 0L) {
-                        val capY = h - (limitBytes.toFloat() / maxVal) * h
+                        val capY = (h - (limitBytes.toFloat() / maxVal) * usableH - 4f).coerceIn(2f, h - 2f)
                         drawLine(
-                            color = ThrottleAmber.copy(alpha = 0.75f),
+                            color = ThrottleAmber.copy(alpha = 0.85f),
                             start = Offset(0f, capY),
                             end = Offset(w, capY),
-                            strokeWidth = 2f,
+                            strokeWidth = 2.2f,
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
                         )
                     }
@@ -216,7 +222,7 @@ fun SpeedTelemetryCard(
                     val fillPath = Path()
                     data.forEachIndexed { idx, value ->
                         val x = idx * stepX
-                        val y = h - (value.toFloat() / maxVal) * (h - 6f) - 3f
+                        val y = (h - (value.toFloat() / maxVal) * usableH - 4f).coerceIn(2f, h - 2f)
                         if (idx == 0) {
                             linePath.moveTo(x, y)
                             fillPath.moveTo(x, h)
@@ -244,6 +250,37 @@ fun SpeedTelemetryCard(
                         style = Stroke(width = 3.5f, cap = StrokeCap.Round)
                     )
                 }
+
+                // Scale label so the sparkline magnitude is always readable
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = FileExportHelper.formatSpeed(graphMaxVal),
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                        style = androidx.compose.ui.text.TextStyle(
+                            textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                        )
+                    )
+                    if (settings.globalSpeedLimitKbps > 0L) {
+                        Text(
+                            text = "CAP ${FileExportHelper.formatSpeedLimitKbps(settings.globalSpeedLimitKbps)}",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 9.sp,
+                            color = ThrottleAmber,
+                            style = androidx.compose.ui.text.TextStyle(
+                                textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                            )
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -253,14 +290,13 @@ fun SpeedTelemetryCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val limitLabel = if (settings.globalSpeedLimitKbps > 0L) {
-                    "${settings.globalSpeedLimitKbps} KB/s"
-                } else {
+                val limitLabel = FileExportHelper.formatSpeedLimitKbps(
+                    settings.globalSpeedLimitKbps,
                     strings.unlimited
-                }
+                )
                 StatusChipPill(
                     icon = Icons.Rounded.Speed,
-                    text = "${strings.speedLimit}: $limitLabel",
+                    text = "${strings.t("سقف", "Cap")}: $limitLabel",
                     accentColor = if (settings.globalSpeedLimitKbps > 0L) ThrottleAmber else TurboEmerald,
                     onClick = onOpenNetworkTab,
                     modifier = Modifier

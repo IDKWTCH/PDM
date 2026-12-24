@@ -49,6 +49,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.TurboEmerald
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun DownloadDetailsDialog(
     task: DownloadTaskEntity,
@@ -63,9 +64,10 @@ fun DownloadDetailsDialog(
 ) {
     val clipboard = LocalClipboardManager.current
     val cs = MaterialTheme.colorScheme
-    var speedLimitText by remember(task.id) {
+    var speedLimitText by remember(task.id, task.speedLimitKbps) {
         mutableStateOf(if (task.speedLimitKbps > 0L) task.speedLimitKbps.toString() else "")
     }
+    var limitAppliedMsg by remember(task.id) { mutableStateOf<String?>(null) }
     var newUrlText by remember(task.id) { mutableStateOf(task.url) }
     var showRefreshUrl by remember { mutableStateOf(false) }
 
@@ -86,7 +88,21 @@ fun DownloadDetailsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                InfoRow(strings.t("وضعیت", "Status"), strings.statusLabel(task.statusEnum))
+                val pct = (task.progressFraction * 100).toInt()
+                InfoRow(strings.t("وضعیت", "Status"), "${strings.statusLabel(task.statusEnum)} ($pct%)")
+                if (task.statusEnum == DownloadStatus.DOWNLOADING || task.speedBytesPerSec > 0L) {
+                    InfoRow(
+                        strings.t("سرعت / زمان باقی‌مانده", "Speed / ETA"),
+                        "${FileExportHelper.formatSpeed(task.speedBytesPerSec)} • ${FileExportHelper.formatEta(task.etaSeconds)}"
+                    )
+                }
+                InfoRow(
+                    strings.t("سقف سرعت این فایل", "Task Speed Cap"),
+                    FileExportHelper.formatSpeedLimitKbps(
+                        task.speedLimitKbps,
+                        strings.t("سراسری / نامحدود", "Global / Unlimited")
+                    )
+                )
                 InfoRow(strings.t("حجم", "Size"), "${FileExportHelper.formatBytes(task.downloadedBytes)} / ${FileExportHelper.formatBytes(task.totalBytes)}")
                 InfoRow(strings.t("نوع فایل", "MIME"), task.mimeType)
                 InfoRow(strings.t("تعداد پارت", "Threads"), "${task.threadCount}x (${if (task.supportsRanges) "Resume OK" else "Single Stream"})")
@@ -108,11 +124,40 @@ fun DownloadDetailsDialog(
 
                 HorizontalDivider(color = cs.outline.copy(alpha = 0.3f))
 
-                // Per-task live speed limit adjustment
+                // Per-task live speed limit quick presets + custom input
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        0L to strings.unlimited,
+                        256L to "256K",
+                        512L to "512K",
+                        1024L to "1M",
+                        2048L to "2M",
+                        5120L to "5M"
+                    ).forEach { (kbps, label) ->
+                        androidx.compose.material3.FilterChip(
+                            selected = task.speedLimitKbps == kbps,
+                            onClick = {
+                                speedLimitText = if (kbps > 0L) kbps.toString() else ""
+                                onUpdateSpeedLimit(kbps)
+                                limitAppliedMsg = strings.t(
+                                    "اعمال شد: ${FileExportHelper.formatSpeedLimitKbps(kbps, strings.unlimited)}",
+                                    "Applied: ${FileExportHelper.formatSpeedLimitKbps(kbps, strings.unlimited)}"
+                                )
+                            },
+                            label = { Text(label, fontFamily = JetBrainsMonoFamily, fontSize = 10.sp) }
+                        )
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = speedLimitText,
-                        onValueChange = { speedLimitText = it.filter(Char::isDigit) },
+                        onValueChange = {
+                            speedLimitText = it.filter(Char::isDigit)
+                            limitAppliedMsg = null
+                        },
                         modifier = Modifier.weight(1f),
                         label = { Text(strings.t("محدودیت سرعت (KB/s)", "Speed Limit (KB/s)")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -120,12 +165,26 @@ fun DownloadDetailsDialog(
                         shape = RoundedCornerShape(12.dp)
                     )
                     Button(
-                        onClick = { onUpdateSpeedLimit(speedLimitText.toLongOrNull() ?: 0L) },
+                        onClick = {
+                            val parsed = speedLimitText.toLongOrNull() ?: 0L
+                            onUpdateSpeedLimit(parsed)
+                            limitAppliedMsg = strings.t(
+                                "اعمال شد: ${FileExportHelper.formatSpeedLimitKbps(parsed, strings.unlimited)}",
+                                "Applied: ${FileExportHelper.formatSpeedLimitKbps(parsed, strings.unlimited)}"
+                            )
+                        },
                         modifier = Modifier.height(56.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(strings.t("اعمال", "Set"))
                     }
+                }
+                if (!limitAppliedMsg.isNullOrBlank()) {
+                    Text(
+                        text = limitAppliedMsg!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TurboEmerald
+                    )
                 }
 
                 // Refresh Expired Download Link (classic ADM feature)

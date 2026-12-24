@@ -162,7 +162,10 @@ fun DownloadItemCard(
                             StatusTinyBadge(text = "${task.threadCount}x", color = ElectricCyan)
                         }
                         if (task.speedLimitKbps > 0L) {
-                            StatusTinyBadge(text = "${task.speedLimitKbps}K", color = ThrottleAmber)
+                            StatusTinyBadge(
+                                text = FileExportHelper.formatSpeedLimitBadge(task.speedLimitKbps),
+                                color = ThrottleAmber
+                            )
                         }
                         if (task.proxyOverrideMode != "INHERIT") {
                             StatusTinyBadge(text = task.proxyOverrideMode, color = TurboEmerald)
@@ -244,7 +247,7 @@ fun DownloadItemCard(
 
             Spacer(Modifier.height(8.dp))
 
-            // Telemetry row: bytes, percentage, speed, ETA
+            // Telemetry row: bytes (left, ellipsized if narrow) + speed/ETA/% (right, always visible)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -262,18 +265,29 @@ fun DownloadItemCard(
                     text = sizeText,
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 11.sp,
-                    color = cs.onSurfaceVariant
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = androidx.compose.ui.text.TextStyle(
+                        textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                    ),
+                    modifier = Modifier.weight(1f)
                 )
 
+                Spacer(Modifier.width(8.dp))
+
+                val pct = (task.progressFraction * 100).toInt()
                 val rightTelemetry = when (status) {
                     DownloadStatus.DOWNLOADING -> {
-                        val pct = (task.progressFraction * 100).toInt()
                         val eta = FileExportHelper.formatEta(task.etaSeconds)
-                        "${FileExportHelper.formatSpeed(task.speedBytesPerSec)} • $eta • $pct%"
+                        val speedLabel = FileExportHelper.formatSpeed(task.speedBytesPerSec)
+                        if (task.etaSeconds >= 0L) "$speedLabel • $eta • $pct%" else "$speedLabel • $pct%"
                     }
+                    DownloadStatus.ANALYZING -> if (pct > 0) "${strings.t("اتصال", "Connecting")} • $pct%" else strings.t("اتصال...", "Connecting...")
+                    DownloadStatus.MERGING -> "${strings.t("ادغام", "Merging")} • 100%"
                     DownloadStatus.COMPLETED -> "100%"
-                    DownloadStatus.SCHEDULED -> strings.t("در انتظار زمان‌بندی", "Scheduled")
-                    else -> "${(task.progressFraction * 100).toInt()}%"
+                    DownloadStatus.SCHEDULED -> strings.t("زمان‌بندی", "Scheduled")
+                    else -> "$pct%"
                 }
 
                 Text(
@@ -281,7 +295,12 @@ fun DownloadItemCard(
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
-                    color = accent
+                    color = accent,
+                    maxLines = 1,
+                    softWrap = false,
+                    style = androidx.compose.ui.text.TextStyle(
+                        textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                    )
                 )
             }
 
