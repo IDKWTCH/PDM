@@ -11,33 +11,33 @@ import androidx.compose.ui.unit.dp
 
 private val JetDmDarkColorScheme = darkColorScheme(
     primary = ElectricCyan,
-    onPrimary = Color(0xFF00242C),
+    onPrimary = Color(0xFF021A24),
     primaryContainer = DeepCyanContainer,
-    onPrimaryContainer = Color(0xFFA6F2FF),
+    onPrimaryContainer = Color(0xFFB5F5FF),
     secondary = TurboEmerald,
-    onSecondary = Color(0xFF002914),
+    onSecondary = Color(0xFF022618),
     secondaryContainer = DeepEmeraldContainer,
-    onSecondaryContainer = Color(0xFF9DF8C3),
+    onSecondaryContainer = Color(0xFFA8FFE0),
     tertiary = ThrottleAmber,
-    onTertiary = Color(0xFF2B1C00),
+    onTertiary = Color(0xFF2E1B00),
     tertiaryContainer = DeepAmberContainer,
-    onTertiaryContainer = Color(0xFFFFDF99),
+    onTertiaryContainer = Color(0xFFFFE5A6),
     error = SignalCrimson,
-    onError = Color(0xFF3A070A),
+    onError = Color(0xFF3A0412),
     errorContainer = DeepCrimsonContainer,
-    onErrorContainer = Color(0xFFFFB4B4),
+    onErrorContainer = Color(0xFFFFBCC8),
     background = ObsidianBg,
     onBackground = TextPrimaryDark,
-    surface = ObsidianSurface,
+    surface = GlassFill,
     onSurface = TextPrimaryDark,
-    surfaceVariant = ObsidianSurfaceHigh,
+    surfaceVariant = GlassFillSoft,
     onSurfaceVariant = TextSecondaryDark,
     surfaceContainerLowest = ObsidianBg,
     surfaceContainerLow = ObsidianSurface,
-    surfaceContainer = ObsidianSurfaceHigh,
-    surfaceContainerHigh = ObsidianSurfaceHighest,
+    surfaceContainer = GlassFill,
+    surfaceContainerHigh = GlassFillElevated,
     outline = ObsidianOutline,
-    outlineVariant = Color(0xFF1D2B44)
+    outlineVariant = GlassBorderSubtle
 )
 
 private val JetDmLightColorScheme = lightColorScheme(
@@ -65,10 +65,10 @@ private val JetDmLightColorScheme = lightColorScheme(
 )
 
 val JetDmShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable

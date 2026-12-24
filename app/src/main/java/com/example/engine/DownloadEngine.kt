@@ -286,6 +286,102 @@ class DownloadEngine(
         return id
     }
 
+    /**
+     * Enqueues a download pre-seeded with already-cached byte ranges from the streaming player,
+     * so JetDM skips every cached span and downloads ONLY the missing ranges in parallel.
+     */
+    suspend fun enqueueFromCache(
+        url: String,
+        mediaCacheManager: MediaCacheManager,
+        fileName: String? = null,
+        mimeType: String = "video/mp4",
+        totalBytes: Long = -1L,
+        userAgent: String = "",
+        referer: String = "",
+        cookies: String = ""
+    ): Pair<Long, Long> {
+        val settings = settingsRepository.settingsFlow.first()
+        val normalizedUrl = UniversalMediaExtractor.normalizeUrl(url)
+        val effectiveHls = normalizedUrl.contains(".m3u8", ignoreCase = true)
+        val rawName = fileName?.takeIf { it.isNotBlank() }
+            ?: UniversalMediaExtractor.extractFileName(normalizedUrl, null, mimeType)
+        val finalName = if (effectiveHls && !rawName.endsWith(".ts", true) && !rawName.endsWith(".mp4", true)) {
+            "${rawName.substringBeforeLast('.')}.ts"
+        } else {
+            rawName
+        }
+        val effectiveMime = if (mimeType.isBlank() || mimeType == "application/octet-stream") {
+            FileExportHelper.guessMimeType(finalName)
+        } else {
+            mimeType
+        }
+        val effectiveCategory = DownloadCategory.fromFileNameAndMime(finalName, effectiveMime)
+        val dir = FileExportHelper.getAppDownloadDir(context, effectiveCategory)
+        val targetFile = FileExportHelper.uniqueFile(dir, finalName)
+
+        if (effectiveHls) {
+            val id = enqueueDownload(
+                url = normalizedUrl,
+                fileName = finalName,
+                category = effectiveCategory,
+                isHlsStream = true,
+                mimeType = effectiveMime,
+                userAgent = userAgent,
+                referer = referer,
+                cookies = cookies
+            )
+            return id to 0L
+        }
+
+        val export = mediaCacheManager.exportCachedRangesToFile(
+            rawUrl = normalizedUrl,
+            targetFile = targetFile,
+            desiredThreads = settings.defaultThreads,
+            knownTotalBytes = totalBytes
+        )
+
+        if (export.reusedCache && export.totalBytes > 0L && export.segments.isNotEmpty()) {
+            val allDone = export.copiedBytes >= export.totalBytes
+            val entity = DownloadTaskEntity(
+                url = normalizedUrl,
+                fileName = targetFile.name,
+                localPath = targetFile.absolutePath,
+                mimeType = effectiveMime,
+                category = effectiveCategory.name,
+                status = if (allDone) DownloadStatus.COMPLETED.name else DownloadStatus.QUEUED.name,
+                totalBytes = export.totalBytes,
+                downloadedBytes = export.copiedBytes.coerceAtMost(export.totalBytes),
+                threadCount = settings.defaultThreads.coerceIn(1, 16),
+                supportsRanges = true,
+                segmentsJson = SegmentState.encodeList(export.segments),
+                isHlsStream = false,
+                userAgent = userAgent.ifBlank { settings.defaultUserAgent },
+                referer = referer,
+                cookies = cookies
+            )
+            val id = dao.insert(entity)
+            if (allDone) {
+                finalizeCompletedTask(entity.copy(id = id), targetFile, settings)
+            } else {
+                dispatchQueue()
+            }
+            return id to export.copiedBytes
+        }
+
+        val id = enqueueDownload(
+            url = normalizedUrl,
+            fileName = finalName,
+            category = effectiveCategory,
+            isHlsStream = false,
+            mimeType = effectiveMime,
+            totalBytes = export.totalBytes,
+            userAgent = userAgent,
+            referer = referer,
+            cookies = cookies
+        )
+        return id to 0L
+    }
+
     fun pauseTask(taskId: Long) {
         scope.launch {
             activeJobs.remove(taskId)?.cancel()

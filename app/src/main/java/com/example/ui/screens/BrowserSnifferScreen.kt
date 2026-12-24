@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
@@ -90,6 +91,7 @@ fun BrowserSnifferScreen(
     onSniffedMedia: (SniffedMediaItem) -> Unit,
     onClearSniffed: () -> Unit,
     onDownloadSniffed: (SniffedMediaItem) -> Unit,
+    onStreamSniffed: (SniffedMediaItem) -> Unit,
     onAnalyzeCurrentPage: (url: String, cookies: String, ua: String) -> Unit,
     externalUrlToLoad: String? = null,
     onExternalUrlConsumed: () -> Unit = {},
@@ -431,6 +433,22 @@ fun BrowserSnifferScreen(
                                         }
                                         Spacer(Modifier.width(6.dp))
                                     }
+                                    IconButton(
+                                        onClick = {
+                                            onStreamSniffed(item)
+                                            showSniffedSheet = false
+                                        },
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .background(com.example.ui.theme.PlasmaPink.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                                    ) {
+                                        Icon(
+                                            androidx.compose.material.icons.Icons.Rounded.PlayArrow,
+                                            contentDescription = strings.t("پخش آنلاین", "Stream"),
+                                            tint = com.example.ui.theme.PlasmaPink
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
                                     IconButton(
                                         onClick = {
                                             onDownloadSniffed(item)

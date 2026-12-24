@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -89,6 +90,7 @@ fun AddDownloadSheet(
     strings: Strings,
     onDismiss: () -> Unit,
     onOpenInSnifferBrowser: (url: String) -> Unit,
+    onStreamUrl: (url: String, title: String, referer: String, cookies: String, ua: String) -> Unit,
     onAnalyzeUrl: (url: String, referer: String, cookies: String, ua: String, proxyMode: String, proxyHost: String, proxyPort: Int) -> Unit,
     onStartDirect: (
         url: String,
@@ -615,6 +617,26 @@ fun AddDownloadSheet(
 
             val speedLimitKbps = taskSpeedLimitInput.toLongOrNull() ?: 0L
             val portInt = proxyOverridePort.toIntOrNull() ?: settings.proxyPort
+
+            if (activeTab == 0 && (urlInput.isNotBlank() || selectedExtracted.isNotEmpty())) {
+                com.example.ui.components.GlassGradientButton(
+                    text = strings.t("پخش آنلاین بدون دانلود (با کش هوشمند)", "Watch Online (Smart Cached Player)"),
+                    icon = androidx.compose.material.icons.Icons.Rounded.PlayArrow,
+                    gradientColors = listOf(com.example.ui.theme.PlasmaPink, CyberViolet, ElectricCyan),
+                    modifier = Modifier.fillMaxWidth().testTag("watch_online_button"),
+                    onClick = {
+                        val chosen = selectedExtracted.firstOrNull()
+                        val targetUrl = chosen?.url ?: urlInput
+                        val title = fileNameInput.ifBlank { chosen?.title.orEmpty() }
+                        val ref = refererInput.ifBlank { chosen?.referer.orEmpty() }
+                        val ck = cookiesInput.ifBlank { chosen?.cookies.orEmpty() }
+                        val ua = chosen?.userAgent?.ifBlank { userAgentInput } ?: userAgentInput
+                        onStreamUrl(targetUrl, title, ref, ck, ua)
+                        onDismiss()
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

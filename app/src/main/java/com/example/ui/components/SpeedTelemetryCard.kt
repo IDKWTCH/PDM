@@ -68,37 +68,13 @@ fun SpeedTelemetryCard(
     val limitBytes = settings.globalSpeedLimitKbps * 1024L
     val proxyActive = settings.proxyMode == ProxyMode.HTTP || settings.proxyMode == ProxyMode.SOCKS5
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("speed_telemetry_card"),
-        shape = RoundedCornerShape(22.dp),
-        color = cs.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    ElectricCyan.copy(alpha = 0.45f),
-                    cs.outline.copy(alpha = 0.4f),
-                    TurboEmerald.copy(alpha = 0.35f)
-                )
-            )
-        ),
-        tonalElevation = 4.dp
+    GlassCard(
+        modifier = modifier.testTag("speed_telemetry_card"),
+        accentColor = ElectricCyan,
+        shape = RoundedCornerShape(26.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            ElectricCyan.copy(alpha = 0.08f),
-                            Color.Transparent
-                        )
-                    )
-                )
-                .padding(16.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -239,15 +215,18 @@ fun SpeedTelemetryCard(
                         path = fillPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                ElectricCyan.copy(alpha = 0.35f),
-                                ElectricCyan.copy(alpha = 0.02f)
+                                com.example.ui.theme.CyberViolet.copy(alpha = 0.38f),
+                                ElectricCyan.copy(alpha = 0.18f),
+                                Color.Transparent
                             )
                         )
                     )
                     drawPath(
                         path = linePath,
-                        brush = Brush.horizontalGradient(listOf(ElectricCyan, TurboEmerald)),
-                        style = Stroke(width = 3.5f, cap = StrokeCap.Round)
+                        brush = Brush.horizontalGradient(
+                            listOf(ElectricCyan, com.example.ui.theme.CyberViolet, com.example.ui.theme.PlasmaPink)
+                        ),
+                        style = Stroke(width = 4f, cap = StrokeCap.Round)
                     )
                 }
 

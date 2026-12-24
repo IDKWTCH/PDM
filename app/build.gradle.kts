@@ -16,8 +16,14 @@ android {
     applicationId = "com.aistudio.jetdm.qkzmwp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val dynamicVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 2
+    val dynamicVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "2.0.0"
+    val buildCommit = System.getenv("GITHUB_SHA")?.take(7) ?: "local"
+    versionCode = dynamicVersionCode
+    versionName = dynamicVersionName
+
+    buildConfigField("String", "GITHUB_REPO", "\"IDKWTCH/PDM\"")
+    buildConfigField("String", "BUILD_COMMIT", "\"$buildCommit\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -124,6 +130,12 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
+  implementation(libs.androidx.media3.ui)
+  implementation(libs.androidx.media3.datasource.okhttp)
+  implementation(libs.androidx.media3.database)
+  implementation(libs.androidx.media3.common)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

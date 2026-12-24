@@ -76,6 +76,7 @@ fun DownloadItemCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onOpen: () -> Unit,
+    onPlay: () -> Unit,
     onShare: () -> Unit,
     onOpenMediaStudio: () -> Unit,
     onInspect: () -> Unit,
@@ -93,24 +94,14 @@ fun DownloadItemCard(
         DownloadStatus.QUEUED -> cs.onSurfaceVariant
     }
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("download_card_${task.id}")
-            .clickable(onClick = onInspect),
-        shape = RoundedCornerShape(18.dp),
-        color = cs.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (status == DownloadStatus.DOWNLOADING) {
-                ElectricCyan.copy(alpha = 0.45f)
-            } else {
-                cs.outline.copy(alpha = 0.35f)
-            }
-        ),
-        tonalElevation = 2.dp
+    GlassCard(
+        modifier = modifier.testTag("download_card_${task.id}"),
+        accentColor = if (status == DownloadStatus.DOWNLOADING) ElectricCyan else accent,
+        shape = RoundedCornerShape(22.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
+        onClick = onInspect
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -333,6 +324,16 @@ fun DownloadItemCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (task.categoryEnum == DownloadCategory.VIDEO || task.categoryEnum == DownloadCategory.AUDIO) {
+                    IconButton(onClick = onPlay, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = strings.t("پخش", "Play"),
+                            tint = com.example.ui.theme.PlasmaPink,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
                 if (status == DownloadStatus.COMPLETED && (task.categoryEnum == DownloadCategory.VIDEO || task.categoryEnum == DownloadCategory.AUDIO)) {
                     IconButton(onClick = onOpenMediaStudio, modifier = Modifier.size(40.dp)) {
                         Icon(

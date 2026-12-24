@@ -45,23 +45,44 @@ jobs:
           touch .env
 
       - name: Build Debug APK
+        env:
+          GITHUB_SHA: ${{ github.sha }}
         run: |
+          VER_CODE="${{ github.run_number }}"
+          VER_NAME="2.0.${VER_CODE}"
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+            ./gradlew :app:assembleDebug -PversionCode="${VER_CODE}" -PversionName="${VER_NAME}" --no-daemon --stacktrace
           else
-            gradle :app:assembleDebug --no-daemon --stacktrace
+            gradle :app:assembleDebug -PversionCode="${VER_CODE}" -PversionName="${VER_NAME}" --no-daemon --stacktrace
           fi
 
-      - name: Rename APK for Release
+      - name: Rename APK and write version.json
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk JetDM-debug.apk
+          VER_CODE="${{ github.run_number }}"
+          VER_NAME="2.0.${VER_CODE}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          SIZE_BYTES=$(stat -c%s JetDM-debug.apk)
+          COMMIT_MSG=$(git log -1 --pretty=%s | python3 -c "import json,sys; print(json.dumps(sys.stdin.read().strip()))")
+          cat <<EOF > version.json
+          {
+            "versionCode": ${VER_CODE},
+            "versionName": "${VER_NAME}",
+            "commit": "${SHORT_SHA}",
+            "apkSize": ${SIZE_BYTES},
+            "notes": ${COMMIT_MSG},
+            "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          }
+          EOF
 
       - name: Upload JetDM APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: JetDM-APK
-          path: JetDM-debug.apk
+          path: |
+            JetDM-debug.apk
+            version.json
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
@@ -69,6 +90,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: JetDM Latest Build
+          name: "JetDM v2.0.${{ github.run_number }}"
+          body: |
+            JetDM Automated Build (`${{ github.sha }}`)
+            - versionCode: `${{ github.run_number }}`
+            - versionName: `2.0.${{ github.run_number }}`
           make_latest: true
-          files: JetDM-debug.apk
+          files: |
+            JetDM-debug.apk
+            version.json

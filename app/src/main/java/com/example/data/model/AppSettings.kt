@@ -23,6 +23,9 @@ data class AppSettings(
     val smartClipboardDetection: Boolean = true,
     val keepScreenAwake: Boolean = false,
     val ytDlpBridgeUrl: String = "",
+    val playerCacheMaxMb: Int = 1024, // 1 GB default streaming disk cache
+    val playerCacheTtlDays: Int = 7, // 0 = never auto-expire
+    val autoCheckUpdates: Boolean = true,
     val languageCode: String = "fa" // "fa" (Persian RTL) or "en" (English LTR)
 ) {
     val isPersian: Boolean get() = languageCode == "fa"

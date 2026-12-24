@@ -41,6 +41,9 @@ class SettingsRepository(private val context: Context) {
         val SMART_CLIPBOARD = booleanPreferencesKey("smart_clipboard")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
         val YT_DLP_BRIDGE_URL = stringPreferencesKey("yt_dlp_bridge_url")
+        val PLAYER_CACHE_MAX_MB = intPreferencesKey("player_cache_max_mb")
+        val PLAYER_CACHE_TTL_DAYS = intPreferencesKey("player_cache_ttl_days")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LANGUAGE_CODE = stringPreferencesKey("language_code")
     }
 
@@ -72,6 +75,9 @@ class SettingsRepository(private val context: Context) {
             smartClipboardDetection = prefs[Keys.SMART_CLIPBOARD] ?: true,
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
             ytDlpBridgeUrl = prefs[Keys.YT_DLP_BRIDGE_URL] ?: "",
+            playerCacheMaxMb = (prefs[Keys.PLAYER_CACHE_MAX_MB] ?: 1024).coerceIn(128, 16384),
+            playerCacheTtlDays = (prefs[Keys.PLAYER_CACHE_TTL_DAYS] ?: 7).coerceIn(0, 365),
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             languageCode = prefs[Keys.LANGUAGE_CODE] ?: "fa"
         )
     }
@@ -101,6 +107,9 @@ class SettingsRepository(private val context: Context) {
                 smartClipboardDetection = prefs[Keys.SMART_CLIPBOARD] ?: true,
                 keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
                 ytDlpBridgeUrl = prefs[Keys.YT_DLP_BRIDGE_URL] ?: "",
+                playerCacheMaxMb = (prefs[Keys.PLAYER_CACHE_MAX_MB] ?: 1024).coerceIn(128, 16384),
+                playerCacheTtlDays = (prefs[Keys.PLAYER_CACHE_TTL_DAYS] ?: 7).coerceIn(0, 365),
+                autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
                 languageCode = prefs[Keys.LANGUAGE_CODE] ?: "fa"
             )
             val updated = transform(current)
@@ -126,6 +135,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SMART_CLIPBOARD] = updated.smartClipboardDetection
             prefs[Keys.KEEP_SCREEN_AWAKE] = updated.keepScreenAwake
             prefs[Keys.YT_DLP_BRIDGE_URL] = updated.ytDlpBridgeUrl.trim()
+            prefs[Keys.PLAYER_CACHE_MAX_MB] = updated.playerCacheMaxMb.coerceIn(128, 16384)
+            prefs[Keys.PLAYER_CACHE_TTL_DAYS] = updated.playerCacheTtlDays.coerceIn(0, 365)
+            prefs[Keys.AUTO_CHECK_UPDATES] = updated.autoCheckUpdates
             prefs[Keys.LANGUAGE_CODE] = updated.languageCode
         }
     }

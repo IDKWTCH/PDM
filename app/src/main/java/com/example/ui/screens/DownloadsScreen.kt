@@ -96,6 +96,7 @@ fun DownloadsScreen(
     onResumeAll: () -> Unit,
     onPauseTask: (Long) -> Unit,
     onResumeTask: (Long) -> Unit,
+    onPlayTask: (DownloadTaskEntity) -> Unit,
     onRestartTask: (Long) -> Unit,
     onDeleteTask: (Long, Boolean) -> Unit,
     onUpdateTaskSpeed: (Long, Long) -> Unit,
@@ -116,7 +117,7 @@ fun DownloadsScreen(
         modifier = modifier
             .fillMaxSize()
             .testTag("downloads_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "telemetry") {
@@ -132,7 +133,7 @@ fun DownloadsScreen(
             )
         }
 
-        // Sleek 4-Tile Quick Action Strip
+        // Sleek 4-Tile Aurora Glass Quick Action Strip
         item(key = "quick_power_strip") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -162,7 +163,7 @@ fun DownloadsScreen(
                 QuickPowerTile(
                     icon = Icons.Rounded.VpnLock,
                     label = strings.t("پروکسی 127", "Proxy 127"),
-                    accent = ThrottleAmber,
+                    accent = com.example.ui.theme.PlasmaPink,
                     onClick = onOpenNetworkTab,
                     modifier = Modifier.weight(1f).testTag("quick_tile_proxy")
                 )
@@ -286,6 +287,7 @@ fun DownloadsScreen(
                     onOpen = {
                         FileExportHelper.openDownloadedFile(context, task.localPath, task.publicUri, task.mimeType)
                     },
+                    onPlay = { onPlayTask(task) },
                     onShare = {
                         FileExportHelper.shareDownloadedFile(context, task.localPath, task.publicUri, task.mimeType)
                     },
@@ -340,34 +342,22 @@ private fun EmptyQueueState(
     onOpenProxy: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = cs.surface,
-        border = BorderStroke(1.dp, cs.outline.copy(alpha = 0.35f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp)
+    com.example.ui.components.GlassCard(
+        accentColor = ElectricCyan,
+        shape = RoundedCornerShape(26.dp),
+        contentPadding = PaddingValues(24.dp),
+        modifier = Modifier.padding(top = 8.dp)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(24.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = Modifier
-                    .size(68.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(ElectricCyan.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CloudDownload,
-                    contentDescription = null,
-                    tint = ElectricCyan,
-                    modifier = Modifier.size(36.dp)
-                )
-            }
+            com.example.ui.components.GlassIconBadge(
+                icon = Icons.Rounded.CloudDownload,
+                accentColor = ElectricCyan,
+                size = 68.dp,
+                iconSize = 36.dp
+            )
             Spacer(Modifier.height(14.dp))
             Text(
                 text = strings.t("موتور دانلود JetDM آماده است", "JetDM Engine Ready"),
@@ -385,20 +375,15 @@ private fun EmptyQueueState(
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(18.dp))
-            Button(
+            com.example.ui.components.GlassGradientButton(
+                text = strings.t("افزودن لینک یا استخراج مدیا", "Add Link or Extract Media"),
+                icon = Icons.Rounded.AddLink,
                 onClick = onAddLink,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("empty_add_link_button"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = cs.onPrimary)
-            ) {
-                Icon(Icons.Rounded.AddLink, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(strings.t("افزودن لینک یا استخراج مدیا", "Add Link or Extract Media"), fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.height(8.dp))
+                    .testTag("empty_add_link_button")
+            )
+            Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -439,19 +424,15 @@ private fun QuickPowerTile(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
-    Surface(
+    com.example.ui.components.GlassCard(
+        accentColor = accent,
+        shape = RoundedCornerShape(18.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = cs.surface.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
-        tonalElevation = 2.dp,
-        modifier = modifier.height(74.dp)
+        modifier = modifier.height(78.dp)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(accent.copy(alpha = 0.08f))
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {

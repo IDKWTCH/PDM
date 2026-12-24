@@ -137,14 +137,12 @@ fun ProxyAndSpeedScreen(
     ) {
         // SECTION 1: LIVE SPEED LIMITER (ADM BANDWIDTH THROTTLE)
         item(key = "speed_limiter") {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = cs.surface,
-                border = BorderStroke(1.dp, ThrottleAmber.copy(alpha = 0.4f)),
-                tonalElevation = 3.dp,
-                modifier = Modifier.fillMaxWidth()
+            com.example.ui.components.GlassCard(
+                accentColor = ThrottleAmber,
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(18.dp)
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -350,14 +348,12 @@ fun ProxyAndSpeedScreen(
 
         // SECTION 2: PROXY ENGINE (127.0.0.1 HTTP / SOCKS5 / SYSTEM)
         item(key = "proxy_manager") {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = cs.surface,
-                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
-                tonalElevation = 3.dp,
-                modifier = Modifier.fillMaxWidth()
+            com.example.ui.components.GlassCard(
+                accentColor = ElectricCyan,
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(18.dp)
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier

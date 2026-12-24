@@ -12,9 +12,10 @@ class Strings(val fa: Boolean) {
     fun t(persian: String, english: String): String = if (fa) persian else english
 
     val tabDownloads get() = t("دانلودها", "Downloads")
-    val tabBrowser get() = t("مرورگر شکارچی", "Sniffer")
-    val tabNetwork get() = t("پروکسی و سرعت", "Proxy & Speed")
-    val tabSettings get() = t("تنظیمات ADM", "Settings")
+    val tabPlayer get() = t("پلیر", "Player")
+    val tabBrowser get() = t("شکارچی", "Sniffer")
+    val tabNetwork get() = t("شبکه", "Network")
+    val tabSettings get() = t("تنظیمات", "Settings")
 
     val addDownload get() = t("لینک جدید", "New Link")
     val pauseAll get() = t("توقف همه", "Pause All")
