@@ -67,7 +67,11 @@ object AppUpdater {
 
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    return@withContext Result.failure(IOException("GitHub API HTTP ${resp.code}"))
+                    val msg = when (resp.code) {
+                        404, 401 -> "مخزن GitHub خصوصی (Private) است یا هنوز Release عمومی منتشر نشده است (HTTP ${resp.code})."
+                        else -> "GitHub API HTTP ${resp.code}"
+                    }
+                    return@withContext Result.failure(IOException(msg))
                 }
                 val body = resp.body?.string() ?: return@withContext Result.failure(IOException("Empty response"))
                 val json = JSONObject(body)

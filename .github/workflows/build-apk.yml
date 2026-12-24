@@ -34,36 +34,89 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare debug keystore and env
+      - name: Prepare persistent signing keystore and env
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
           touch .env
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_STORE_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "BUILD_RELEASE=true" >> "$GITHUB_ENV"
+          else
+            echo "BUILD_RELEASE=false" >> "$GITHUB_ENV"
+            if [ ! -f debug.keystore ]; then
+              keytool -genkey -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
 
-      - name: Build Debug APK
+      - name: Build APK
         env:
           GITHUB_SHA: ${{ github.sha }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           VER_CODE="${{ github.run_number }}"
           VER_NAME="2.0.${VER_CODE}"
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew :app:assembleDebug -PversionCode="${VER_CODE}" -PversionName="${VER_NAME}" --no-daemon --stacktrace
+          chmod +x ./gradlew
+          if [ "$BUILD_RELEASE" = "true" ]; then
+            ./gradlew :app:assembleRelease -PversionCode="${VER_CODE}" -PversionName="${VER_NAME}" --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk JetDM-raw.apk
           else
-            gradle :app:assembleDebug -PversionCode="${VER_CODE}" -PversionName="${VER_NAME}" --no-daemon --stacktrace
+            ./gradlew :app:assembleDebug -PversionCode="${VER_CODE}" -PversionName="${VER_NAME}" --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk JetDM-raw.apk
           fi
 
-      - name: Rename APK and write version.json
+      - name: Align & Sign APK with v1+v2+v3 schemes
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk JetDM-debug.apk
+          BT_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          ZIPALIGN="$BT_DIR/zipalign"
+          APKSIGNER="$BT_DIR/apksigner"
+
+          "$ZIPALIGN" -f -P 16 4 JetDM-raw.apk JetDM-aligned.apk
+
+          if [ "$BUILD_RELEASE" = "true" ]; then
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias upload \
+              --ks-pass "env:STORE_PASSWORD" \
+              --key-pass "env:KEY_PASSWORD" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out JetDM.apk \
+              JetDM-aligned.apk
+          else
+            "$APKSIGNER" sign \
+              --ks debug.keystore \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out JetDM.apk \
+              JetDM-aligned.apk
+          fi
+
+          "$ZIPALIGN" -c -P 16 4 JetDM.apk
+          "$APKSIGNER" verify --verbose --min-sdk-version 24 JetDM.apk
+          rm -f JetDM-raw.apk JetDM-aligned.apk my-upload-key.jks
+
+      - name: Write version.json
+        run: |
           VER_CODE="${{ github.run_number }}"
           VER_NAME="2.0.${VER_CODE}"
           SHORT_SHA="${GITHUB_SHA::7}"
-          SIZE_BYTES=$(stat -c%s JetDM-debug.apk)
+          SIZE_BYTES=$(stat -c%s JetDM.apk)
           COMMIT_MSG=$(git log -1 --pretty=%s | python3 -c "import json,sys; print(json.dumps(sys.stdin.read().strip()))")
           cat <<EOF > version.json
           {
@@ -81,7 +134,7 @@ jobs:
         with:
           name: JetDM-APK
           path: |
-            JetDM-debug.apk
+            JetDM.apk
             version.json
           if-no-files-found: error
 
@@ -97,5 +150,5 @@ jobs:
             - versionName: `2.0.${{ github.run_number }}`
           make_latest: true
           files: |
-            JetDM-debug.apk
+            JetDM.apk
             version.json
